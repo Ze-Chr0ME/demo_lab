@@ -1,6 +1,6 @@
 {
   "name": "cs2-demolab",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "CS2 demo analysis: stats, heatmaps, 2D replays, integrity checks, lineups and highlight clips",
   "author": "Ze-Chr0ME",
   "repository": "github:Ze-Chr0ME/demo_lab",
@@ -26,6 +26,7 @@
     "appId": "com.demolab.cs2",
     "productName": "CS2 DemoLab",
     "asar": false,
+    "electronLanguages": ["en-US"],
     "directories": {
       "output": "dist",
       "buildResources": "build"
@@ -40,8 +41,7 @@
         "from": "build/ffmpeg",
         "to": "ffmpeg",
         "filter": [
-          "ffmpeg.exe",
-          "ffprobe.exe"
+          "ffmpeg.exe"
         ]
       }
     ],

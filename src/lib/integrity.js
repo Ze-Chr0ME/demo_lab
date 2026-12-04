@@ -15,7 +15,7 @@ const path = require('path');
 const os = require('os');
 const { Worker } = require('worker_threads');
 const parser = require('./parser');
-const { AimCollector } = require('./aim');
+const { AimCollector, aimTotals, FAST_REACTION } = require('./aim');
 const { ALIVE, CT, T, FORCED, SCOPED, DUCK, NOCMD, AIR, VIS_STEP, BODY, wrap, tickArrays, tickView, castRays, spot, startSight } = require('./sight');
 
 const INTEGRITY_VERSION = 2;
@@ -28,7 +28,9 @@ const SHOT_RANGE = 2500;      // …gunshots within this one
 const LIST_MAX = 60;          // moments kept per kind and player
 const NOT_GUNS = /grenade|flashbang|molotov|incgrenade|inferno|decoy|knife|bayonet|c4|taser|world/;
 // Player flags, line of sight and the per player, per tick arrays are in sight.js.
-const PROPS = ['X', 'Y', 'Z', 'usercmd_viewangle_x', 'usercmd_viewangle_y', 'usercmd_mouse_dx', 'usercmd_mouse_dy', 'is_alive', 'team_num', 'ducking',
+// Crouching is read as duck_amount > 0.5, never 'ducking'/'ducked' (m_bDucked): those are on the parser's
+// NON_MULTITHREADABLE_PROPS list and make every parseTicks call read the demo on one thread (4.3 s instead of 1.1 s).
+const PROPS = ['X', 'Y', 'Z', 'usercmd_viewangle_x', 'usercmd_viewangle_y', 'usercmd_mouse_dx', 'usercmd_mouse_dy', 'is_alive', 'team_num', 'duck_amount',
   'usercmd_consumed_server_angle_changes', 'approximate_spotted_by', 'is_scoped', 'is_airborne'];
 const SPLIT_MIN = 20000; // live ticks from which reading them with several parsers at once pays off
 const SPLIT_MAX = 4;     // parsers at once; more don't read faster (1: 12.9 s, 2: 7.6 s, 4: 5.7 s, 6: 5.8 s on a 5v5 match)
@@ -286,7 +288,7 @@ function readTicks(file, ids, ticks, P) {
     if (yaw != null) { a.pitch[t] = c.usercmd_viewangle_x[i]; a.yaw[t] = yaw; }
     a.mouse[t] = Math.hypot(c.usercmd_mouse_dx[i] || 0, c.usercmd_mouse_dy[i] || 0);
     a.flags[t] = (c.is_alive[i] ? ALIVE : 0) | (c.team_num[i] === 3 ? CT : c.team_num[i] === 2 ? T : 0) | (c.usercmd_consumed_server_angle_changes[i] ? FORCED : 0)
-      | (c.is_scoped[i] ? SCOPED : 0) | (c.ducking[i] ? DUCK : 0) | (yaw == null ? NOCMD : 0) | (c.is_airborne[i] ? AIR : 0);
+      | (c.is_scoped[i] ? SCOPED : 0) | (c.duck_amount[i] > 0.5 ? DUCK : 0) | (yaw == null ? NOCMD : 0) | (c.is_airborne[i] ? AIR : 0);
     let m = 0;
     for (const s of c.approximate_spotted_by[i] || []) { const q = idx.get(s); if (q !== undefined) m |= 1 << q; }
     a.spottedBy[t] = m >>> 0;
@@ -372,6 +374,12 @@ const SIGNALS = [
     value: p => p.wallHits.length,
     show: v => String(v), normal: '0 – 4', unusual: 6, very: 9,
   },
+  {
+    key: 'reaction', label: 'Instant reactions',
+    tip: `Share of the first shots at an enemy who had just come into view that were fired within ${FAST_REACTION} ms, quicker than a human can react to what they see (players usually take 300–700 ms). Pre-firing a known angle gives some; a trigger bot or aim assistance gives many. Needs 15 such shots.`,
+    value: (p, tr, lobby, a) => (a && a.reaction.length >= 15 ? a.reaction.filter(ms => ms <= FAST_REACTION).length / a.reaction.length : null),
+    show: (v, p, a) => `${Math.round(v * 100)}% · median ${median(a.reaction)} ms`, normal: 'up to 15%', unusual: 0.18, very: 0.23,
+  },
 ];
 
 const LEVELS = ['normal', 'unusual', 'very'];
@@ -387,7 +395,8 @@ function roundAt(rounds, tick) {
   return rounds[0];
 }
 
-function scoreIntegrity(facts, core, mySteamId) {
+// aim: the same pass's aim facts (<id>.aim.json), for reaction times; without it that signal shows —.
+function scoreIntegrity(facts, core, mySteamId, aim = null) {
   const { assignTeams } = require('./stats');
   const { weaponName } = require('./highlights');
   const tr = facts.tickrate || 64;
@@ -405,10 +414,11 @@ function scoreIntegrity(facts, core, mySteamId) {
   const players = entries.map(([id, p]) => {
     const others = regulars.filter(([o]) => o !== id).map(([, o]) => o);
     const lobby = { hidden: median(others.map(o => rate(o.hidden))), contact: median(others.map(o => rate(o.contact, 20))) };
+    const a = aim ? aimTotals(aim, id) : null;
     const signals = SIGNALS.map(s => {
-      const v = s.value(p, tr, lobby);
+      const v = s.value(p, tr, lobby, a);
       const level = v == null ? 0 : v >= s.very ? 2 : v >= s.unusual ? 1 : 0;
-      return { key: s.key, label: s.label, tip: s.tip, normal: s.normal, value: v, display: v == null ? '—' : s.show(v, p), level: LEVELS[level], rank: level };
+      return { key: s.key, label: s.label, tip: s.tip, normal: s.normal, value: v, display: v == null ? '—' : s.show(v, p, a), level: LEVELS[level], rank: level };
     });
     // Overall: one "very" signal, or two "unusual" ones, makes the player very unusual.
     const points = signals.reduce((n, s) => n + (s.rank === 2 ? 3 : s.rank), 0);

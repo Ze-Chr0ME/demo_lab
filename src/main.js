@@ -21,6 +21,7 @@ const { unpackTrack } = require('./lib/track');
 const { INTEGRITY_VERSION, scoreIntegrity } = require('./lib/integrity');
 const { AIM_VERSION, summarizeAim, aimTotals } = require('./lib/aim');
 const { ROUNDS_VERSION } = require('./lib/rounds');
+const { MOVES_VERSION, reactionsOf, markKills } = require('./lib/killMoves');
 const { buildRounds, roundPositions } = require('./lib/economy');
 const { reviewDeaths, DEATHS_VERSION } = require('./lib/deaths');
 const share = require('./lib/share');
@@ -37,6 +38,9 @@ const { ThemeArt } = require('./lib/themeArt');
 const { Updater } = require('./lib/updater');
 const { Gallery, quaxUpload, SHORT_URL: GALLERY_SHORT, isPageLink } = require('./lib/gallery');
 const { InventoryStore, localCurrency } = require('./lib/inventory');
+const { InvestmentStore, CSMONEY_WHERE } = require('./lib/investments');
+const { captureSite } = require('./lib/siteCapture');
+const { readCsmoneyCaptures, parseCsmoneyCaptures } = require('./lib/csmoneyHistory');
 const { SteamClient } = require('./lib/steamClient');
 const { DRILLS, WARMUP, anglePairs, angles, buildReps } = require('./lib/drills');
 const { Gsi, runTraining, runRecorder, newToken } = require('./lib/training');
@@ -67,6 +71,8 @@ let updater; // Updater: new DemoLab releases from GitHub
 let gallery; // Gallery: the "My highlights" web page (clips on catbox.moe)
 let steamClient;
 let inventory; // InventoryStore: Steam inventories and their prices
+let investments;
+let marketImportRunning = false;
 let updating = false; // "Restart to update" was clicked: the quit must not start a second installer
 
 // The data folder is %APPDATA%\cs2-demolab whether DemoLab runs from the source or installed (Electron
@@ -346,6 +352,48 @@ async function demoRounds(file) {
   return roundsJobs.get(id);
 }
 
+// The killers' crosshair before each kill (lib/killMoves.js, the Flick and Lucky tags). New demos get it with
+// the first parse; demos read before that get it here, in the same queue (well under a second each).
+const movesJobs = new Map();
+async function demoMoves(file) {
+  const core = await parseDemo(file);
+  const id = store.idOf(file);
+  const cached = store.readExtra(store.movesFile(id), MOVES_VERSION);
+  if (cached) return cached;
+  if (!movesJobs.has(id)) {
+    const job = parseQueue.then(() => new Promise((resolve, reject) => {
+      const w = new Worker(path.join(__dirname, 'lib', 'parseWorker.js'), { workerData: { file, mode: 'moves', core, shots: store.readEvents(id)?.shots || null } });
+      w.once('message', msg => {
+        w.terminate();
+        if (!msg.ok) return reject(new Error(`Could not read the kills' crosshair moves: ${msg.error}`));
+        fs.writeFileSync(store.movesFile(id), JSON.stringify(msg.data));
+        resolve(msg.data);
+      });
+      w.once('error', reject);
+    })).finally(() => movesJobs.delete(id));
+    movesJobs.set(id, job);
+    parseQueue = job.catch(() => {});
+  }
+  return movesJobs.get(id);
+}
+
+// Per demo, the kills' crosshair (moves file) and reaction (aim facts) for the Flick, Lucky and Fast reaction tags.
+// Kept in memory while neither file changes; a demo without them just gets neither tag.
+const killFacts = new Map();
+function killFactsOf(id, core) {
+  const mtime = f => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } };
+  const movesF = store.movesFile(id), aimF = store.aimFile(id), key = `${mtime(movesF)}|${mtime(aimF)}`;
+  const hit = killFacts.get(id);
+  if (hit?.key === key && hit.core === core) return hit;
+  const moves = store.readExtra(movesF, MOVES_VERSION);
+  const aim = store.readExtra(aimF, AIM_VERSION);
+  let reactions = null;
+  try { reactions = aim ? reactionsOf(aim, core) : null; } catch {}
+  const v = { key, core, moves: moves?.sweep?.length === core.kills.length ? moves : null, reactions };
+  killFacts.set(id, v);
+  return v;
+}
+
 // The CS2 that "View in CS2" and "Practice in CS2" drive through HLAE: reused while it stays open.
 async function viewerSession() {
   const cfg = s();
@@ -568,13 +616,16 @@ function weaponTotalsOf(id, steamid) {
 // profile once they are done.
 let roundsFill = null;
 const roundsFailed = new Set(); // demo ids whose round facts could not be read (not retried until restart)
+const movesFailed = new Set(); // same, for the kills' crosshair moves
+const needsMoves = id => !movesFailed.has(id) && !store.readExtra(store.movesFile(id), MOVES_VERSION);
 function fillRounds(files) {
-  files = files.filter(f => !roundsFailed.has(store.idOf(f)));
+  files = files.filter(f => !roundsFailed.has(store.idOf(f)) || needsMoves(store.idOf(f)));
   if (roundsFill || !files.length) return;
   let added = 0;
   roundsFill = (async () => {
     for (const f of files) {
-      try { await demoRounds(f); added++; } catch (e) { roundsFailed.add(store.idOf(f)); log('rounds failed', path.basename(f), e.message); }
+      if (!roundsFailed.has(store.idOf(f))) try { await demoRounds(f); added++; } catch (e) { roundsFailed.add(store.idOf(f)); log('rounds failed', path.basename(f), e.message); }
+      try { if (needsMoves(store.idOf(f))) { await demoMoves(f); added++; } } catch (e) { movesFailed.add(store.idOf(f)); log('moves failed', path.basename(f), e.message); }
     }
   })().finally(() => { roundsFill = null; if (added) send('profile:changed', {}); });
 }
@@ -689,6 +740,7 @@ async function autoProcess(file) {
   try {
     const core = await parseDemo(file);
     try { await demoRounds(file); } catch {}
+    try { await demoMoves(file); } catch {}
     const me = mySteamId();
     let measured = false;
     if (cfg.measure && me && core.players.some(p => p.steamid === me)) {
@@ -740,7 +792,14 @@ function highlightOpts() {
 
 function analysis(file, data, steamid) {
   const id = steamid && data.players.some(p => p.steamid === steamid) ? steamid : null;
-  const res = id ? buildHighlights(data, id, highlightOpts()) : null;
+  let marked = data;
+  if (id) {
+    try {
+      const { moves, reactions } = killFactsOf(store.idOf(file), data);
+      marked = { ...data, kills: markKills(data.kills, moves, reactions) };
+    } catch {}
+  }
+  const res = id ? buildHighlights(marked, id, highlightOpts()) : null;
   return {
     path: file, map: data.map, server: data.server, rounds: data.rounds.length,
     players: data.players, playerFound: !!id, ...res,
@@ -1094,7 +1153,7 @@ function registerIpc() {
 
   // Every highlight for a player across parsed demos, counting copied demos once.
   handle('highlights:all', steamid => {
-    const items = [], seen = new Set();
+    const items = [], seen = new Set(), noMoves = [];
     const me = steamid || mySteamId();
     let parsed = 0;
     for (const d of scanDemos()) {
@@ -1103,6 +1162,7 @@ function registerIpc() {
       const data = store.readCore(d.id);
       if (!data) continue;
       parsed++;
+      if (needsMoves(d.id)) noMoves.push(d.path);
       const a = analysis(d.path, data, me);
       if (!a.playerFound) continue;
       const demo = { id: d.id, path: d.path, name: d.name, customName: d.customName, date: d.date };
@@ -1110,6 +1170,7 @@ function registerIpc() {
         items.push({ demo, map: data.map, score: a.score, player: a.player, highlight: { ...highlight, segmentCount: segments.length } });
       }
     }
+    fillRounds(noMoves);
     return { items, parsed, total: seen.size };
   });
 
@@ -1135,6 +1196,7 @@ function registerIpc() {
       if (aim === undefined) aimMissing++;
       const deaths = deathsOf(d.id, me);
       if (deaths === undefined && !roundsFailed.has(d.id) && !noRounds.includes(d.path)) noRounds.push(d.path);
+      if (needsMoves(d.id) && !noRounds.includes(d.path)) noRounds.push(d.path);
       matches.push({ id: d.id, path: d.path, date: d.date, customName: d.customName, ...sum, positions: positions || null, aim: aim || null, review: deathCounts(deaths) });
     }
     fillRounds(noRounds);
@@ -1155,6 +1217,69 @@ function registerIpc() {
   });
   handle('inventory:market', name => inventory.market(name));
   handle('inventory:defaults', () => ({ currency: localCurrency(app.getLocaleCountryCode()) }));
+  handle('investments:get', () => investments.get({ source: s().inventory.source }));
+  handle('investments:add', entry => investments.add(entry, { source: s().inventory.source }));
+  handle('investments:update', (id, patch) => investments.update(id, patch, { source: s().inventory.source }));
+  handle('investments:remove', id => investments.remove(id));
+  handle('investments:search', q => investments.search(q, { source: s().inventory.source }));
+  handle('investments:importMarket', async ({ full = false } = {}) => {
+    if (marketImportRunning) throw new Error('A market import is already running.');
+    marketImportRunning = true;
+    try {
+      const r = await community.marketHistory({ stopBefore: full ? 0 : investments.marketSyncedAt,
+        onProgress: p => send('investments:importProgress', p) });
+      const counts = await investments.importMarket(r.entries, { source: s().inventory.source }, { complete: r.complete });
+      communityState = 'ok';
+      log(`market import: read=${r.entries.length}, added=${counts.added}, sold=${counts.sold}, unmatched=${counts.unmatched}, skipped=${counts.skipped}`);
+      return { ...counts, read: r.entries.length, complete: r.complete, note: r.note };
+    } catch (err) {
+      if (err.signedOut) communityState = 'signedOut';
+      throw err;
+    } finally { marketImportRunning = false; }
+  });
+  // CS2 in-game store (Major capsules, passes…): read the Steam purchase history, hand the receipts back
+  // for review, and save only what the review sends.
+  handle('investments:storePreview', async () => {
+    if (marketImportRunning) throw new Error('An import is already running.');
+    marketImportRunning = true;
+    try {
+      const r = await community.storeHistory({ onProgress: p => send('investments:importProgress', { ...p, store: true }) });
+      const preview = await investments.previewStore(r.receipts, { source: s().inventory.source });
+      log(`store import: rows=${r.rows}, receipts=${r.receipts.length}, new=${preview.receipts.length}, refunded=${r.skipped.refunded}, unidentified=${r.skipped.unidentified}, complete=${r.complete}`);
+      return { ...preview, read: r.receipts.length, rows: r.rows, skipped: r.skipped, complete: r.complete, note: r.note };
+    } finally { marketImportRunning = false; }
+  });
+  handle('investments:storeImport', async selection => {
+    const counts = await investments.importStore(selection);
+    log(`store import: added=${counts.added}, receipts=${counts.receipts}, skipped=${counts.skipped}`);
+    return counts;
+  });
+  handle('investments:storeReceipt', url => {
+    if (typeof url === 'string' && url.startsWith('https://help.steampowered.com/')) shell.openExternal(url);
+    return true;
+  });
+  handle('investments:csmoneyPreview', async () => {
+    if (marketImportRunning) throw new Error('An import is already running.');
+    marketImportRunning = true;
+    try {
+      const dir = path.join(app.getPath('userData'), 'site-captures');
+      const capture = await captureSite('csmoney', { dir, log });
+      const r = parseCsmoneyCaptures(await readCsmoneyCaptures(dir));
+      const preview = await investments.previewSite(r.receipts, { source: s().inventory.source });
+      log(`CS.Money import: recorded=${capture.count}, offers=${r.offers}, receipts=${r.receipts.length}, new=${preview.receipts.length}, declined=${r.skipped.declined}, other=${r.skipped.other}, complete=${r.complete}`);
+      return { ...preview, recorded: capture.count, offers: r.offers, skipped: r.skipped, complete: r.complete };
+    } finally { marketImportRunning = false; }
+  });
+  handle('investments:csmoneyImport', async selection => {
+    const counts = await investments.importStore(selection, { where: CSMONEY_WHERE });
+    log(`CS.Money import: added=${counts.added}, receipts=${counts.receipts}, skipped=${counts.skipped}`);
+    return counts;
+  });
+  handle('investments:captureSite', async key => {
+    const result = await captureSite(key, { dir: path.join(app.getPath('userData'), 'site-captures'), log });
+    if (result.file) shell.showItemInFolder(result.file);
+    return result;
+  });
   handle('avatars:get', ids => avatars.get(Array.isArray(ids) ? ids : []));
   handle('players:list', () => {
     const self = mySteamId();
@@ -1298,8 +1423,17 @@ function registerIpc() {
   });
   // Integrity tab: per player, how unusual their aim and game sense look, and the moments behind it.
   handle('demo:integrity', async file => {
-    const { core, facts } = await demoIntegrity(file);
-    return scoreIntegrity(facts, core, mySteamId());
+    const { core, facts, aim } = await demoIntegrity(file);
+    return scoreIntegrity(facts, core, mySteamId(), aim);
+  });
+  // The same, only when this match was already checked (the scoreboard's warnings): never starts the check.
+  handle('demo:integrityCached', async file => {
+    const core = readCache(file);
+    if (!core) return null;
+    const id = store.idOf(file);
+    const facts = store.readExtra(store.integrityFile(id), INTEGRITY_VERSION);
+    if (!facts) return null;
+    return scoreIntegrity(facts, core, mySteamId(), store.readExtra(store.aimFile(id), AIM_VERSION));
   });
   // Aim tab: counter-strafing, accuracy, crosshair placement and time to damage (same pass as Integrity).
   handle('demo:aim', async file => {
@@ -1387,6 +1521,7 @@ function registerIpc() {
     if (ok) communityState = 'ok';
     return ok;
   });
+  handle('community:signInStore', () => signIn(log, { store: true }));
   handle('community:signOut', async () => { await signOut(); communityState = 'signedOut'; log('signed out of Steam Community (button)'); return true; });
 
   handle('record:start', async (items, steamid, opts = {}) => {
@@ -2096,6 +2231,7 @@ app.whenReady().then(() => {
   inventory = new InventoryStore(app.getPath('userData'), {
     fetch: net.fetch, steamFetch: (url, o) => session.fromPartition(PARTITION).fetch(url, o), onImages: v => send('inventory:images', v), onSales: v => send('inventory:sales', v), log,
   });
+  investments = new InvestmentStore(app.getPath('userData'), { inventory, log });
   steamClient = new SteamClient(app.getPath('userData'), {
     log,
     encrypt: value => {

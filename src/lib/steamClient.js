@@ -1,10 +1,30 @@
 const fs = require('fs');
 const path = require('path');
+const { execFile } = require('child_process');
+const { promisify } = require('util');
 const SteamUser = require('steam-user');
 const GlobalOffensive = require('globaloffensive');
 const { LoginSession, EAuthTokenPlatformType, EAuthSessionGuardType } = require('steam-session');
 const GCLanguage = require('globaloffensive/language');
 const GCProtos = require('globaloffensive/protobufs/generated/_load');
+
+const runFile = promisify(execFile);
+async function closeSteam({ run = runFile, platform = process.platform } = {}) {
+  if (platform !== 'win32') throw new Error('Closing Steam before scanning is only supported on Windows.');
+  const options = { encoding: 'utf8', windowsHide: true, timeout: 10000 };
+  const running = async () => {
+    const { stdout } = await run('tasklist.exe', ['/FI', 'IMAGENAME eq steam.exe', '/FO', 'CSV', '/NH'], options);
+    return /^"steam\.exe",/im.test(stdout);
+  };
+  try {
+    if (!await running()) return;
+    try { await run('taskkill.exe', ['/F', '/IM', 'steam.exe'], options); }
+    catch (e) { if (await running()) throw e; } // Steam may have exited between the two commands.
+    if (await running()) throw new Error('Steam is still running.');
+  } catch {
+    throw new Error('Could not close Steam. Exit Steam manually, then scan containers again.');
+  }
+}
 
 const CLOSE_GAME = 'Close CS2 first: reading storage units signs DemoLab in to CS2 and would kick your game.';
 const KICKED = 'Steam signed DemoLab out because CS2 started on this account.';
@@ -48,11 +68,11 @@ function writeJSON(file, value) {
 }
 
 class SteamClient {
-  constructor(dir, { log = () => {}, encrypt, decrypt, isGameRunning = () => false, onGuard = () => {}, onProgress = () => {},
+  constructor(dir, { log = () => {}, encrypt, decrypt, isGameRunning = () => false, onGuard = () => {}, onProgress = () => {}, stopSteam = closeSteam,
     makeUser = () => new SteamUser({ dataDirectory: null, autoRelogin: false, renewRefreshTokens: true }),
     makeGC = user => new GlobalOffensive(user),
     makeSession = () => new LoginSession(EAuthTokenPlatformType.SteamClient) } = {}) {
-    Object.assign(this, { dir, log, encrypt, decrypt, isGameRunning, onGuard, onProgress, makeUser, makeGC, makeSession });
+    Object.assign(this, { dir, log, encrypt, decrypt, isGameRunning, onGuard, onProgress, stopSteam, makeUser, makeGC, makeSession });
     this.file = path.join(dir, 'steam-client.json');
     this.saved = null;
     this.busy = false;
@@ -152,6 +172,8 @@ class SteamClient {
       let token;
       try { token = this.decrypt(Buffer.from(refreshToken, 'base64')); }
       catch (e) { this._forget(); throw new Error('Sign in to Steam again.'); }
+      await op.wait(this.stopSteam(), 35000, 'Timed out closing Steam. Exit Steam manually, then scan containers again.');
+      op.checkGame();
       const gc = op.createGC();
       op.listen(gc, 'error', err => op.abort(err instanceof Error ? err : new Error('CS2 Game Coordinator failed.')));
       await op.logOn({ refreshToken: token });
@@ -327,4 +349,4 @@ class SteamClient {
   }
 }
 
-module.exports = { SteamClient };
+module.exports = { SteamClient, closeSteam };

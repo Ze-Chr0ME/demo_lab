@@ -1,4 +1,4 @@
-/* global api, state, h, icon, ICONS, toast, guard, mapName, fmtDate, fmtDur, clamp, pct, fmtNum, spinner, card, kv, barList, big,
+/* global api, state, h, warnMark, worseWarn, warnKey, WARN_LABEL, icon, ICONS, toast, guard, mapName, fmtDate, fmtDur, clamp, pct, fmtNum, spinner, card, kv, barList, big,
    select, modal, closeModal, renderDetail, showInReplay, viewInCs2Button, statsPending, radarInfo, radarFrame, radarImage, toPx, viewPt, applyView,
    viewScale, zoomable, newView, resetZoom, RADAR_SIZE, NADE_COLOR, SMOKE_RADIUS, MOLOTOV_RADIUS, utLabel, UT_TYPES, UT_MOVES, UT_CLICKS, utImg,
    utMoved, renderUtility, onLower, loadProfile, reloadProfileSoon, renderOverview, shownProfile, renderClips, loadClips, playClip, utMapKey, pickMap, pickSvg, PICK_ICONS */
@@ -172,6 +172,8 @@ const AIM_STATS = [
     tip: 'Bullets from the 4th of a spray onward (rifles, SMGs, machine guns) at a visible enemy that hit: how well the recoil is pulled down.' },
   { k: 'headHits', n: 'hits', min: 10, label: 'Head hits', fmt: v => `${Math.round(v * 100)}%`, good: 0.2, bad: 0.09,
     tip: 'Share of your bullet hits that were in the head.' },
+  { k: 'reaction', n: 'reactionN', min: 8, label: 'Reaction time', fmt: v => `${Math.round(v)} ms`, good: 420, bad: 530, low: true,
+    tip: 'From an enemy coming into view to your first fresh shot aimed at them (within 1.5 s), median. Ongoing sprays don’t count. Faster than 150 ms is quicker than a human reacts to what they see: pre-fires, or aim assistance.' },
   { k: 'timeToDamage', n: 'timeToDamageN', min: 5, label: 'Time to damage', fmt: v => `${Math.round(v)} ms`, good: 480, bad: 600, low: true,
     tip: 'From an enemy coming into view to your first damage on them, when you hit them first (within 1.5 s). Reaction plus aim.' },
   { k: 'crosshair', n: 'crosshairN', min: 15, label: 'Crosshair placement', fmt: v => `${v.toFixed(1)}°`, good: 4.7, bad: 7.6, low: true,
@@ -181,16 +183,29 @@ const aimLevel = (s, v) => (v == null ? '' : s.low ? (v <= s.good ? 'good' : v >
 const aimMedian = a => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); const i = s.length >> 1; return s.length % 2 ? s[i] : (s[i - 1] + s[i]) / 2; };
 // Raw aim counts (one match, several, or some rounds) added up → { stat key: [value, samples] }.
 function aimValues(list) {
-  const c = { stop: [0, 0], first: [0, 0], spray: [0, 0], hits: 0, head: 0, ttd: [], xhair: [] };
+  const c = { stop: [0, 0], first: [0, 0], spray: [0, 0], hits: 0, head: 0, ttd: [], xhair: [], reaction: [] };
   for (const a of list) {
     for (const k of ['stop', 'first', 'spray']) { c[k][0] += a[k][0]; c[k][1] += a[k][1]; }
-    c.hits += a.hits; c.head += a.head; c.ttd.push(...a.ttd); c.xhair.push(...a.xhair);
+    c.hits += a.hits; c.head += a.head; c.ttd.push(...a.ttd); c.xhair.push(...a.xhair); c.reaction.push(...(a.reaction || []));
   }
   return {
     counterStrafe: [c.stop[1] ? c.stop[0] / c.stop[1] : null, c.stop[1]], firstBullet: [c.first[1] ? c.first[0] / c.first[1] : null, c.first[1]],
     spray: [c.spray[1] ? c.spray[0] / c.spray[1] : null, c.spray[1]], headHits: [c.hits ? c.head / c.hits : null, c.hits],
     timeToDamage: [aimMedian(c.ttd), c.ttd.length], crosshair: [aimMedian(c.xhair), c.xhair.length],
+    reaction: [aimMedian(c.reaction), c.reaction.length],
   };
+}
+// The warning on one Aim stat of one player (p.odd from the main process: lib/aim.js AIM_ODD), or null.
+// Reaction time also carries the share of near-instant reactions.
+function aimOdd(s, p) {
+  const o = p.odd || {};
+  const level = s.k === 'reaction' ? worseWarn(o.reaction, o.fastReactions) : o[s.k];
+  if (!level) return null;
+  const rare = l => (l === 'very' ? 'about 999 legit players in 1,000' : 'about 99 legit players in 100');
+  const lines = [];
+  if (o[s.k]) lines.push(`${s.label} ${s.fmt(p[s.k])}: sharper than ${rare(o[s.k])} get.`);
+  if (s.k === 'reaction' && o.fastReactions) lines.push(`${Math.round(p.fastReactions * 100)}% of first shots came within 150 ms of the enemy appearing, quicker than a human reacts: more than ${rare(o.fastReactions)} get.`);
+  return { level, text: `${WARN_LABEL[level]} · ${lines.join(' ')}\nNot proof: worth a look in the Integrity tab and the replay.` };
 }
 const CLASS_LABEL = { rifle: 'Rifles', sniper: 'Snipers', pistol: 'Pistols', smg: 'SMGs', shotgun: 'Shotguns', heavy: 'Machine guns' };
 
@@ -226,8 +241,10 @@ function aimView() {
   if (!players.length) return h('div', { class: 'empty' }, h('h2', {}, 'No shots in this demo'));
   const sel = players.find(p => p.steamid === state.aimPlayer) || players.find(p => p.steamid === povId()) || players[0];
   const cell = (s, p) => {
-    const v = p[s.k], ok = v != null && p[s.n] >= s.min;
-    return h('td', { class: ok ? aimLevel(s, v) : 'muted', title: ok ? `${p[s.n]} sample${p[s.n] === 1 ? '' : 's'}` : `Too few samples (${p[s.n]})` }, ok ? s.fmt(v) : '—');
+    const v = p[s.k], ok = v != null && p[s.n] >= s.min, odd = aimOdd(s, p);
+    const samples = ok ? `${p[s.n]} sample${p[s.n] === 1 ? '' : 's'}` : `Too few samples (${p[s.n]})`;
+    return h('td', { class: odd ? `integ-${odd.level}` : ok ? aimLevel(s, v) : 'muted', title: odd ? `${odd.text}\n\n${samples}` : samples },
+      odd ? warnMark(odd.level, odd.text) : null, ok ? s.fmt(v) : '—');
   };
   const teamName = p => (p.team == null ? '' : p.team === st.value.myTeam ? 'Your team' : 'Opponents');
   const table = h('table', { class: 'sb integ aim-table' },
@@ -238,9 +255,9 @@ function aimView() {
       h('td', {}, `${p.shots} · ${p.hits}`)))));
 
   const tiles = h('div', { class: 'aim-tiles' }, ...AIM_STATS.map(s => {
-    const v = sel[s.k], ok = v != null && sel[s.n] >= s.min;
-    return h('div', { class: `aim-tile ${ok ? aimLevel(s, v) : ''}`, title: s.tip },
-      h('div', { class: 'k' }, s.label), h('div', { class: 'v' }, ok ? s.fmt(v) : '—'),
+    const v = sel[s.k], ok = v != null && sel[s.n] >= s.min, odd = aimOdd(s, sel);
+    return h('div', { class: `aim-tile ${odd ? `odd-${odd.level}` : ok ? aimLevel(s, v) : ''}`, title: odd ? `${s.tip}\n\n${odd.text}` : s.tip },
+      h('div', { class: 'k' }, s.label), h('div', { class: 'v' }, odd ? warnMark(odd.level, odd.text) : null, ok ? s.fmt(v) : '—'),
       h('div', { class: 'aim-bench' }, ok ? `good ${s.low ? '≤' : '≥'} ${s.fmt(s.good)}` : `too few samples (${sel[s.n]})`));
   }));
   const classes = Object.entries(sel.byClass).filter(([, x]) => x.shots >= 5).sort((a, b) => b[1].shots - a[1].shots);
@@ -263,9 +280,10 @@ function aimView() {
   const list = tab === 'moving' ? sel.moving : sel.caught;
   return [
     h('div', { class: 'section-head' }, h('h3', {}, 'Aim'), h('span', { class: 'spacer' }),
-      h('span', { class: 'hint' }, 'Green: top quarter of your lobbies · red: bottom quarter · —: too few samples. Hover a header for what it measures.')),
+      h('span', { class: 'hint' }, 'Green: top quarter of your lobbies · red: bottom quarter · —: too few samples · ▲ / !: sharper than legit players usually get. Hover a header for what it measures.')),
     st.value.lineOfSight ? null : h('div', { class: 'integ-note' }, 'No map geometry for this map, so who could see whom comes from the in-game radar. Crosshair placement and time to damage are rougher than usual.'),
     h('div', { class: 'sb-wrap' }, table),
+    warnKey({ aim: true }),
     h('div', { class: 'section-head' }, h('h3', { class: 'with-avatar' }, avatar(sel.name, sel.steamid, 'sm'), sel.name)),
     tiles,
     classTable ? h('div', { class: 'sb-wrap' }, classTable) : null,
@@ -285,7 +303,7 @@ function aimView() {
 // How a player's aim moved during the match: one stat over the rounds (pooled over a sliding window,
 // since a single round has only a few samples), and every stat early / mid / late in the match.
 const PROG_WINDOW = 5;
-const roundCounts = r => ({ stop: r[1], first: r[2], spray: r[3], hits: r[4], head: r[5], ttd: r[7], xhair: r[8] });
+const roundCounts = r => ({ stop: r[1], first: r[2], spray: r[3], hits: r[4], head: r[5], ttd: r[7], xhair: r[8], reaction: r[9] || [] });
 function aimProgression(sel, v) {
   const nums = v.roundNums || [];
   if (!sel.rounds || nums.length < 6) return null;
@@ -298,9 +316,9 @@ function aimProgression(sel, v) {
 
   // ---- chart
   const W = 1000, H = 230, L = 46, R = 14, T = 14, B = 26;
-  const isPct = !/timeToDamage|crosshair/.test(s.k);
+  const isPct = !/timeToDamage|crosshair|reaction/.test(s.k);
   const seen = pts.flatMap(p => [p.win, p.one]).filter(([x, n]) => x != null && n).map(([x]) => x);
-  const step = s.k === 'timeToDamage' ? 100 : 2;
+  const step = s.k === 'timeToDamage' || s.k === 'reaction' ? 100 : 2;
   const top = isPct ? 1 : Math.ceil(Math.max(s.bad * 1.4, ...seen.map(x => Math.min(x, s.bad * 3))) / step) * step;
   const X = i => L + (nums.length === 1 ? 0 : i * (W - L - R) / (nums.length - 1));
   const Y = val => T + (H - T - B) * (1 - Math.min(val, top) / top);

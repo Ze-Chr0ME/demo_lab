@@ -19,6 +19,7 @@ function setup() {
     scanDemos: () => [{ id: 'demo1', path: 'match.dem', name: 'match.dem', date: 1 }],
     store: { readCore: () => ({ map: 'de_mirage' }) }, mySteamId: () => 'player1',
     analysis: () => ({ playerFound: true, player: { steamid: 'player1' }, highlights: [full] }),
+    needsMoves: () => false, fillRounds: () => {},
     h, modal: content => { ctx.dialog = h('div', {}, content); },
     sizeDialog: options => { ctx.size = options; }, clipsOf: () => [], ICONS: {},
   });

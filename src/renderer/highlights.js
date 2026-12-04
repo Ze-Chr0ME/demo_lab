@@ -14,23 +14,42 @@ const hlTag = tag => tag.type === 'clutch' ? 'Clutch' : tag.label;
 const HL_MARKS = {
   headshot: ['kill', 'icon_headshot'], noscope: ['kill', 'noscope'], wallbang: ['kill', 'penetrate'], smoke: ['kill', 'smoke_kill'],
   blind: ['kill', 'blind_kill'], jumpshot: ['kill', 'inairkill'], knife: ['weapon', 'knife'], zeus: ['weapon', 'taser'],
+  // CS2's kill feed has no mark for these, so they get our own in the same flat white style.
+  flick: ['svg', '<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="15" cy="12" r="6"/><path d="M15 3v3M15 18v3M24 12h-3M1 8h6M0 12h4M1 16h6"/></g><circle cx="15" cy="12" r="1.8"/>'],
+  fastReaction: ['svg', '<path d="M13.5 1 4 13.5h6.2L8.5 23 20 9.8h-6.6z"/>'],
+  lucky: ['svg', '<path fill-rule="evenodd" transform="rotate(-14 6.75 8.25)" d="M3.3 2.5h6.9a2.3 2.3 0 0 1 2.3 2.3v6.9a2.3 2.3 0 0 1-2.3 2.3H3.3A2.3 2.3 0 0 1 1 11.7V4.8a2.3 2.3 0 0 1 2.3-2.3zM2.73 5.72a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0zM7.78 10.78a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0z"/><path fill-rule="evenodd" transform="rotate(8 17 16.5)" d="M13.4 10.5h7.2a2.4 2.4 0 0 1 2.4 2.4v7.2a2.4 2.4 0 0 1-2.4 2.4h-7.2a2.4 2.4 0 0 1-2.4-2.4v-7.2a2.4 2.4 0 0 1 2.4-2.4zM12.68 13.74a1.56 1.56 0 1 0 3.12 0a1.56 1.56 0 1 0-3.12 0zM15.44 16.5a1.56 1.56 0 1 0 3.12 0a1.56 1.56 0 1 0-3.12 0zM18.2 19.26a1.56 1.56 0 1 0 3.12 0a1.56 1.56 0 1 0-3.12 0z"/>'],
+  // A collateral as CS2 would draw it: its headshot mark twice, one bullet through both heads.
+  collateral: ['kill', 'icon_headshot', 2],
 };
-const HL_FLAG_KEYS = { 'No-scope': 'noscope', Wallbang: 'wallbang', 'Through smoke': 'smoke', 'While blind': 'blind', Jumpshot: 'jumpshot' };
+const HL_FLAG_KEYS = { 'No-scope': 'noscope', Wallbang: 'wallbang', 'Through smoke': 'smoke', 'While blind': 'blind', Jumpshot: 'jumpshot',
+  Flick: 'flick', 'Fast reaction': 'fastReaction', Lucky: 'lucky' };
+const HL_FLAG_LABELS = Object.fromEntries(Object.entries(HL_FLAG_KEYS).map(([label, key]) => [key, label]));
 const killIconUrls = new Map();
 // A kill feed mark with its name as tooltip; the name itself when there's no icon (or no CS2 install).
 function hlMark(key, label) {
   const art = HL_MARKS[key];
   if (!art) return h('span', { class: 'hl-mark-text' }, label);
   if (art[0] === 'weapon') return h('span', { class: 'hl-mark', title: label }, weaponIcon(art[1]));
-  const el = h('span', { class: 'hl-mark', title: label }), img = h('img', { class: 'hl-mark-img', alt: label });
+  if (art[0] === 'svg') return h('span', { class: 'hl-mark', title: label }, icon(art[1],`class="hl-mark-img" fill="currentColor" role="img" aria-label="${label}"`));
+  const el = h('span', { class: `hl-mark${art[2] > 1 ? ' hl-mark-multi' : ''}`, title: label });
+  const imgs = Array.from({ length: art[2] || 1 }, (_, i) => h('img', { class: 'hl-mark-img', alt: i ? '' : label }));
   if (!killIconUrls.has(art[1])) killIconUrls.set(art[1], api.artKillIcon(art[1]).then(f => (f ? api.fileUrl(f) : null)).catch(() => null));
-  killIconUrls.get(art[1]).then(u => { if (u) img.src = u; else el.replaceWith(h('span', { class: 'hl-mark-text' }, label)); });
-  el.append(img);
+  killIconUrls.get(art[1]).then(u => { if (u) imgs.forEach(img => { img.src = u; }); else el.replaceWith(h('span', { class: 'hl-mark-text' }, label)); });
+  el.append(...imgs);
   return el;
 }
 // Short words next to the kill-type icons in the filter, so the icon is never the only cue.
-const HL_CHIP_WORDS = { noscope: 'No-scope', wallbang: 'Wallbang', smoke: 'Smoke', blind: 'Blind', jumpshot: 'Jump', knife: 'Knife', zeus: 'Zeus' };
+const HL_CHIP_WORDS = { noscope: 'No-scope', wallbang: 'Wallbang', smoke: 'Smoke', blind: 'Blind', jumpshot: 'Jump', knife: 'Knife', zeus: 'Zeus',
+  flick: 'Flick', fastReaction: 'Fast', lucky: 'Lucky', collateral: 'Collateral' };
 const tagMark = t => hlMark(t.type === 'special' ? t.key : null, t.label);
+// One kill as CS2's kill feed draws it: blind mark, gun, jump/no-scope/wallbang/smoke, headshot, then our own marks.
+const FEED_MID = ['jumpshot', 'noscope', 'wallbang', 'smoke'], FEED_OWN = ['flick', 'fastReaction', 'lucky'];
+function killFeedParts(k) {
+  const has = new Set((k.flags || []).map(f => HL_FLAG_KEYS[f]).filter(Boolean));
+  const mark = key => (has.has(key) ? hlMark(key, HL_FLAG_LABELS[key]) : null);
+  // Knife and Zeus kills need no mark: the gun icon already is the knife or the taser.
+  return { before: [mark('blind')], after: [...FEED_MID.map(mark), k.headshot ? hlMark('headshot', 'Headshot') : null, ...FEED_OWN.map(mark)] };
+}
 
 async function loadHighlights() {
   const st = state.hl;
@@ -211,11 +230,11 @@ function hlCard(item) {
         item.demo.customName ? h('div', { class: 'hl-card-file' }, item.demo.customName) : null),
       h('span', { class: 'hl-card-stars', title: `${rating} star${rating > 1 ? 's' : ''}` }, starRow(rating))),
     h('div', { class: 'hl-card-tags' }, ...words.map(t => h('b', { title: tagTitle(t, kills.length) }, tagLabel(t, kills.length))), ...marks.map(tagMark)),
-    h('div', { class: 'hl-feed' }, ...kills.map(k => h('div', { class: 'hl-feed-row' },
+    h('div', { class: 'hl-feed' }, ...kills.map(k => { const f = killFeedParts(k); return h('div', { class: 'hl-feed-row' },
+      ...f.before,
       h('span', { class: 'hl-feed-gun', title: k.weapon }, weaponIcon(k.code || 'knife')),
-      ...(k.flags || []).filter(f => HL_FLAG_KEYS[f]).map(f => hlMark(HL_FLAG_KEYS[f], f)),
-      k.headshot ? hlMark('headshot', 'Headshot') : null,
-      h('span', { class: `hl-feed-victim side-${hl.side === 'T' ? 'CT' : 'T'}` }, k.victim)))),
+      ...f.after,
+      h('span', { class: `hl-feed-victim side-${hl.side === 'T' ? 'CT' : 'T'}` }, k.victim)); })),
     h('div', { class: 'hl-card-stats' }, `${kills.length} kill${kills.length === 1 ? '' : 's'} · ${fmtDur(hl.duration)}`)),
     h('div', { class: 'hl-card-foot' },
       h('button', { class: `hl-queue-status ${queued ? 'on' : ''}`, type: 'button', 'aria-pressed': String(queued),

@@ -14,7 +14,7 @@ const DEFAULTS = {
     minMultiKill: 3,
     clutch: true,
     minClutch: 2,
-    specials: { noscope: true, wallbang: true, smoke: true, blind: true, jumpshot: false, knife: true, zeus: true, collateral: true },
+    specials: { noscope: true, wallbang: true, smoke: true, blind: true, jumpshot: false, knife: true, zeus: true, flick: true, fastReaction: true, lucky: true, collateral: true },
   },
   timing: {
     padBefore: 3,       // seconds kept before the first kill of a segment

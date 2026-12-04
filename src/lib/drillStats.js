@@ -18,7 +18,7 @@ const parser = require('./parser');
 const { accurateSpeed } = require('./aim');
 const { wrap, deg } = require('./sight');
 
-const PROPS = ['X', 'Y', 'Z', 'usercmd_viewangle_x', 'usercmd_viewangle_y', 'pitch', 'yaw', 'is_alive', 'ducking'];
+const PROPS = ['X', 'Y', 'Z', 'usercmd_viewangle_x', 'usercmd_viewangle_y', 'pitch', 'yaw', 'is_alive', 'duck_amount'];
 const NOT_GUNS = /grenade|flashbang|molotov|incgrenade|inferno|decoy|knife|bayonet|c4|taser|world/;
 const CAUGHT_DEG = 15;   // same as the death review
 const LAND = 72;         // a landing this close to a rep's start spot is that rep
@@ -53,7 +53,7 @@ function analyzeSession(file, { me, geometry = null, parts = null } = {}) {
     const t = rows.tick[i] - t0;
     X[t] = rows.X[i]; Y[t] = rows.Y[i]; Z[t] = rows.Z[i];
     P[t] = rows.usercmd_viewangle_x[i] ?? rows.pitch[i]; W[t] = rows.usercmd_viewangle_y[i] ?? rows.yaw[i];
-    A[t] = rows.is_alive[i] ? 1 : 0; D[t] = rows.ducking[i] ? 1 : 0;
+    A[t] = rows.is_alive[i] ? 1 : 0; D[t] = rows.duck_amount[i] > 0.5 ? 1 : 0;
   }
   const ok = t => t >= 0 && t < N && A[t] && !Number.isNaN(X[t]) && !Number.isNaN(W[t]);
   const speedAt = t => { const b = Math.min(4, t); return b && !Number.isNaN(X[t - b]) ? Math.hypot(X[t] - X[t - b], Y[t] - Y[t - b]) * tr / b : 0; };

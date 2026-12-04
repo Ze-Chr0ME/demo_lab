@@ -20,7 +20,7 @@ const OverviewEditor = (() => {
     if (state.ovEdit?.saving) return;
     state.ovEdit = null;
     renderOverview();
-    $('#meCard')?.focus();
+    $('#gearBtn')?.focus();
   }
   async function save() {
     const ed = state.ovEdit;
@@ -32,7 +32,7 @@ const OverviewEditor = (() => {
       state.settings = await api.setSettings({ overviewLayout: OverviewLayout.normalize(ed.draft) });
       state.ovEdit = null;
       renderOverview();
-      $('#meCard')?.focus();
+      $('#gearBtn')?.focus();
       toast('Overview layout saved', 'ok');
     } catch (e) {
       ed.saving = false;
