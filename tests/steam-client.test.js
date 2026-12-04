@@ -7,7 +7,7 @@ const { EventEmitter } = require('node:events');
 const SteamUser = require('steam-user');
 const { EAuthSessionGuardType } = require('steam-session');
 const GlobalOffensive = require('globaloffensive');
-const { SteamClient } = require('../src/lib/steamClient');
+const { SteamClient, closeSteam } = require('../src/lib/steamClient');
 
 const STEAMID = '76561198000000000';
 function setup(t, options = {}) {
@@ -45,11 +45,57 @@ function setup(t, options = {}) {
   const client = new SteamClient(dir, {
     encrypt: value => Buffer.from('encrypted:' + value),
     decrypt: value => value.toString().slice('encrypted:'.length),
-    log: (...args) => logs.push(args), makeUser: () => user, makeGC: () => gc, makeSession: () => session, ...options,
+    log: (...args) => logs.push(args), makeUser: () => user, makeGC: () => gc, makeSession: () => session,
+    stopSteam: async () => { calls.push(['stopSteam']); }, ...options,
   });
   return { dir, user, gc, session, client, calls, logs };
 }
 const signIn = client => client.login({ username: 'my-account', password: 'never-save-this-password' });
+
+test('Steam desktop is terminated and confirmed closed before scanning', async () => {
+  const commands = [];
+  const output = ['"steam.exe","123"', ''];
+  await closeSteam({ platform: 'win32', run: async (file, args, options) => {
+    commands.push([file, args]);
+    assert.equal(options.windowsHide, true);
+    return { stdout: file === 'tasklist.exe' ? output.shift() : '' };
+  } });
+  assert.deepEqual(commands.map(c => c[0]), ['tasklist.exe', 'taskkill.exe', 'tasklist.exe']);
+  assert.deepEqual(commands[1][1], ['/F', '/IM', 'steam.exe']);
+});
+
+test('no Steam desktop running needs no termination', async () => {
+  await closeSteam({ platform: 'win32', run: async file => {
+    assert.equal(file, 'tasklist.exe');
+    return { stdout: 'INFO: No tasks are running which match the specified criteria.' };
+  } });
+});
+
+test('a desktop that cannot be closed prevents scanning', async () => {
+  await assert.rejects(closeSteam({ platform: 'win32', run: async () => ({ stdout: '"steam.exe","123"' }) }),
+    /Could not close Steam/);
+});
+
+test('storage waits for Steam to close before logging on', async t => {
+  let closed = false;
+  const { client, user } = setup(t, { stopSteam: async () => { closed = true; } });
+  await signIn(client);
+  const logOn = user.logOn;
+  user.logOn = details => { assert.equal(closed, true); logOn(details); };
+  await client.readStorage();
+});
+
+test('failure closing Steam does not connect or replace the stored snapshot', async t => {
+  const { client, calls, dir } = setup(t, { stopSteam: async () => { throw new Error('Could not close Steam'); } });
+  await signIn(client);
+  const file = path.join(dir, 'inventory', `storage-${STEAMID}.json`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, 'previous snapshot');
+  await assert.rejects(client.readStorage(), /Could not close Steam/);
+  assert.equal(calls.some(c => c[0] === 'logOn'), false);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'previous snapshot');
+  assert.equal(client.status().busy, false);
+});
 
 test('readStorage refuses while CS2 is running without making a Steam client', async t => {
   const { client, calls } = setup(t, { isGameRunning: () => true, makeUser: () => assert.fail('must not connect') });

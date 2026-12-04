@@ -3,6 +3,8 @@
 // Scrimmage and Rush replays. Uses a dedicated, persistent Electron session that you sign in to once
 // through Steam's own login page; the app never sees your password.
 const { BrowserWindow, session } = require('electron');
+const { parsePage } = require('./marketHistory');
+const { parseHistory, walletCurrency } = require('./storeHistory');
 
 const PARTITION = 'persist:steamcommunity';
 const BASE = 'https://steamcommunity.com/my/gcpd/730/';
@@ -13,6 +15,13 @@ class SignedOut extends Error {
 
 const isLoginUrl = u => /steamcommunity\.com\/login|store\.steampowered\.com\/login/.test(u);
 const isGcpdUrl = u => /steamcommunity\.com\/(id|profiles)\/[^/]+\/gcpd\/730/.test(u);
+// The Steam store keeps its own login cookie: being signed in to Steam Community does not imply it.
+const STORE_HISTORY = 'https://store.steampowered.com/account/history/';
+const isStoreHistoryUrl = u => /^https:\/\/store\.steampowered\.com\/account\/history/.test(u);
+
+class StoreSignedOut extends Error {
+  constructor() { super('Not signed in to the Steam store. Sign in to read your purchase history.'); this.signedOut = true; this.store = true; }
+}
 
 const STEAM_DOMAIN = /(^|\.)(steamcommunity\.com|steampowered\.com)$/;
 const KEEP_DAYS = 60;
@@ -72,7 +81,9 @@ async function loginCookieSummary() {
 // sent you back to your match history. The window is only closed after that page has fully loaded,
 // never in the middle of Steam's redirects.
 // A standalone window (not a modal child): closing modal children on Windows is fragile in Electron.
-function signIn(log = () => {}) {
+// store: sign in on store.steampowered.com instead (its purchase history page sends you to the login and back).
+function signIn(log = () => {}, { store = false } = {}) {
+  const arrived = store ? isStoreHistoryUrl : isGcpdUrl;
   return new Promise(resolve => {
     const w = new BrowserWindow({
       width: 520, height: 780, autoHideMenuBar: true, title: 'Sign in to Steam',
@@ -93,10 +104,11 @@ function signIn(log = () => {}) {
     w.webContents.on('render-process-gone', (_e, d) => log('sign-in page crashed', d.reason));
     w.webContents.setWindowOpenHandler(({ url }) => { log('sign-in popup blocked', where(url)); return { action: 'deny' }; });
     w.webContents.on('did-stop-loading', () => {
-      if (!w.isDestroyed() && isGcpdUrl(w.webContents.getURL())) setTimeout(() => finish(true), 300);
+      if (!w.isDestroyed() && arrived(w.webContents.getURL())) setTimeout(() => finish(true), 300);
     });
     w.on('closed', () => { if (!done) { done = true; log('sign-in window closed by user'); resolve(false); } });
-    w.loadURL(`https://steamcommunity.com/login/home/?goto=${encodeURIComponent('my/gcpd/730/?tab=matchhistoryscrimmage')}`);
+    w.loadURL(store ? `${STORE_HISTORY}?l=english`
+      : `https://steamcommunity.com/login/home/?goto=${encodeURIComponent('my/gcpd/730/?tab=matchhistoryscrimmage')}`);
   });
 }
 
@@ -106,11 +118,11 @@ async function signOut() {
 
 // Loads a URL and lets Steam finish any client-side redirects (it refreshes expired logins with a
 // JS redirect through login.steampowered.com). Resolves with the final URL.
-async function settle(w, url, ms = 12000) {
+async function settle(w, url, ms = 12000, ready = isGcpdUrl) {
   await w.loadURL(url).catch(() => {}); // aborted loads (redirects) are fine
   const until = Date.now() + ms;
   while (Date.now() < until) {
-    if (isGcpdUrl(w.webContents.getURL()) && !w.webContents.isLoading()) break;
+    if (ready(w.webContents.getURL()) && !w.webContents.isLoading()) break;
     await new Promise(r => setTimeout(r, 250));
   }
   return w.webContents.getURL();
@@ -150,6 +162,37 @@ const EXTRACT = maxLoads => `(async () => {
   return { url: location.href, tabs, matches };
 })()`;
 
+// Run inside Steam's purchase history page. The first reads the table Steam rendered and the two values
+// its own "Load More" button sends; the second repeats that button's request for the next batch of rows.
+const STORE_PAGE = `(() => {
+  const table = document.querySelector('.wallet_history_table');
+  let cursor = null;
+  try { cursor = typeof g_historyCursor === 'object' && g_historyCursor ? JSON.parse(JSON.stringify(g_historyCursor)) : null; } catch {}
+  const button = document.querySelector('#load_more_button');
+  return { url: location.href, html: table ? table.outerHTML : null, cursor,
+    sessionid: typeof g_sessionID === 'string' ? g_sessionID : null,
+    more: !!button && getComputedStyle(button).display !== 'none' };
+})()`;
+const STORE_MORE = (cursor, sessionid) => `(async () => {
+  const body = new URLSearchParams();
+  const add = (key, v) => {
+    if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) add(key + '[' + k + ']', x);
+    else body.append(key, v == null ? '' : String(v));
+  };
+  add('cursor', ${JSON.stringify(cursor)});
+  body.append('sessionid', ${JSON.stringify(String(sessionid))});
+  const r = await fetch('https://store.steampowered.com/account/AjaxLoadMoreHistory/?l=english', {
+    method: 'POST', credentials: 'same-origin', body: body.toString(),
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest' },
+  });
+  if (!r.ok) return { status: r.status };
+  let data = null;
+  try { data = await r.json(); } catch {}
+  if (!data || typeof data !== 'object') return { status: r.status, unreadable: true };
+  return { status: r.status, html: typeof data.html === 'string' ? data.html : '',
+    cursor: data.cursor && typeof data.cursor === 'object' ? data.cursor : null };
+})()`;
+
 class Community {
   constructor() { this.win = null; }
 
@@ -170,6 +213,135 @@ class Community {
     }
     if (isLoginUrl(url) || !isGcpdUrl(url)) throw new SignedOut();
     return w.webContents.executeJavaScript(EXTRACT(maxLoads));
+  }
+
+  async marketHistory({ stopBefore = 0, maxPages = 50, count = 100, delayMs = 3000, onProgress = () => {}, cancelled = () => false } = {}) {
+    const entries = [], seen = new Set();
+    let newest = 0, complete = false, note = null, start = 0;
+    count = Math.max(1, Math.min(100, Math.floor(Number(count) || 100)));
+    const ses = session.fromPartition(PARTITION);
+    const target = 'https://steamcommunity.com/market/';
+    const read = async () => {
+      const response = await ses.fetch(`${target}myhistory/render/?query=&start=${start}&count=${count}&l=english&norender=1`, {
+        credentials: 'include', headers: { 'X-Requested-With': 'XMLHttpRequest' },
+      });
+      if (response.status === 401 || response.status === 403) throw new SignedOut();
+      if (!response.ok) {
+        const e = new Error(`Steam market history request failed (HTTP ${response.status}).`);
+        e.status = response.status;
+        throw e;
+      }
+      let json;
+      try { json = await response.json(); } catch { throw new SignedOut(); }
+      return { json, parsed: parsePage(json) };
+    };
+    try {
+      for (let page = 1; page <= maxPages; page++) {
+        if (cancelled()) break;
+        let result;
+        try {
+          result = await read();
+        } catch (e) {
+          if (page === 1 && e.signedOut) {
+            await settle(this.window(), `https://login.steampowered.com/jwt/refresh?redir=${encodeURIComponent(target)}`, 12000,
+              u => /^https:\/\/steamcommunity\.com\/market\//.test(u) || isLoginUrl(u));
+            try { result = await read(); } catch (retry) { if (retry.signedOut) throw new SignedOut(); throw retry; }
+          } else if (page > 1 && (e.status || e.signedOut)) {
+            note = e.signedOut ? 'Steam sign-in expired; imported what was read so far.'
+              : e.status === 429 ? 'Steam is rate-limiting market history; imported what was read so far.'
+                : 'Steam could not read more market history; imported what was read so far.';
+            break;
+          } else { throw e; }
+        }
+        const { json, parsed } = result;
+        for (const entry of parsed.entries) {
+          if (seen.has(entry.id)) continue;
+          seen.add(entry.id);
+          entries.push(entry);
+        }
+        const events = json.events || [];
+        for (const event of events) {
+          const time = Number(event.time_event);
+          if (Number.isFinite(time)) newest = Math.max(newest, time);
+        }
+        onProgress({ page, read: entries.length, total: parsed.total });
+        if (cancelled()) break;
+        const size = Math.floor(Number(json.pagesize));
+        start += size > 0 ? size : count;
+        if (!events.length || start >= parsed.total || (stopBefore > 0 && events.every(e => Number(e.time_event) < stopBefore))) {
+          complete = true;
+          break;
+        }
+        if (page < maxPages) await new Promise(r => setTimeout(r, Math.max(0, delayMs)));
+      }
+      return { entries: entries.sort((a, b) => b.time - a.time), newest, complete, note };
+    } finally {
+      await persistCookies().catch(() => {});
+      const w = this.win;
+      this.win = null;
+      if (w && !w.isDestroyed()) setTimeout(() => { if (!w.isDestroyed()) w.destroy(); }, 100);
+    }
+  }
+
+  // Every CS2 in-game store receipt in the Steam purchase history, newest first. Always reads the whole
+  // history: a receipt left out of an earlier import must still be offered by the next one.
+  async storeHistory({ maxPages = 400, delayMs = 1200, onProgress = () => {}, cancelled = () => false } = {}) {
+    const w = this.window();
+    const target = `${STORE_HISTORY}?l=english`;
+    const landed = u => isStoreHistoryUrl(u) || isLoginUrl(u);
+    try {
+      let url = await settle(w, target, 15000, landed);
+      // Login token expired: ask Steam to refresh it from the long-lived "remember me" cookie.
+      if (!isStoreHistoryUrl(url)) url = await settle(w, `https://login.steampowered.com/jwt/refresh?redir=${encodeURIComponent(target)}`, 15000, landed);
+      if (!isStoreHistoryUrl(url)) throw new StoreSignedOut();
+      const first = await w.webContents.executeJavaScript(STORE_PAGE);
+      if (!first || typeof first.html !== 'string') throw new Error('Steam returned the purchase history in an unexpected format.');
+      let cursor = first.cursor;
+      const currency = walletCurrency(cursor?.currency);
+      const receipts = [], seen = new Set(), skipped = { refunded: 0, unidentified: 0 };
+      let rows = 0, complete = false, note = null;
+      const take = html => {
+        const page = parseHistory(html, { currency });
+        rows += page.rows;
+        for (const k of Object.keys(skipped)) skipped[k] += page.skipped[k];
+        for (const receipt of page.receipts) {
+          if (seen.has(receipt.id)) continue;
+          seen.add(receipt.id);
+          receipts.push(receipt);
+        }
+        return page.rows;
+      };
+      take(first.html);
+      for (let page = 1; ; page++) {
+        onProgress({ page, read: receipts.length, rows });
+        if (!cursor) {
+          // Steam still offers "Load More" but the page gave nothing to ask for it with.
+          if (page === 1 && first.more) note = 'Steam lists older purchases that DemoLab could not load; only the newest were read.';
+          else complete = true;
+          break;
+        }
+        if (cancelled()) break;
+        if (page >= maxPages) { note = 'Your purchase history is longer than DemoLab reads in one go; the oldest purchases were not read.'; break; }
+        if (!first.sessionid) throw new Error('Steam returned the purchase history in an unexpected format.');
+        await new Promise(r => setTimeout(r, Math.max(0, delayMs)));
+        const more = await w.webContents.executeJavaScript(STORE_MORE(cursor, first.sessionid));
+        if (!more || more.status !== 200 || more.unreadable) {
+          note = more?.status === 401 || more?.status === 403 ? 'Steam sign-in expired; older purchases were not read.'
+            : more?.status === 429 ? 'Steam is rate-limiting the purchase history; older purchases were not read.'
+              : 'Steam could not load more of the purchase history; older purchases were not read.';
+          break;
+        }
+        // A batch without rows and with the same cursor would loop for ever.
+        if (!take(more.html) && JSON.stringify(more.cursor) === JSON.stringify(cursor)) { note = 'Steam stopped sending older purchases; they were not read.'; break; }
+        cursor = more.cursor;
+      }
+      return { receipts, rows, skipped, complete, note, currency };
+    } finally {
+      await persistCookies().catch(() => {});
+      const win = this.win;
+      this.win = null;
+      if (win && !win.isDestroyed()) setTimeout(() => { if (!win.isDestroyed()) win.destroy(); }, 100);
+    }
   }
 
   // Returns parsed matches from every match-history tab that has replays (Scrimmage, Rush, Premier…).
@@ -213,4 +385,4 @@ function toEntry(tab, m) {
   };
 }
 
-module.exports = { Community, signIn, signOut, watchCookies, loginCookieSummary, PARTITION, EXTRACT, toEntry };
+module.exports = { Community, SignedOut, StoreSignedOut, STORE_PAGE, STORE_MORE, signIn, signOut, watchCookies, loginCookieSummary, PARTITION, EXTRACT, toEntry };

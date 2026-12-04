@@ -1,15 +1,14 @@
-// Thin wrappers around ffmpeg/ffprobe: muxing HLAE recordings, joining segments, montages.
+// Thin wrappers around ffmpeg: muxing HLAE recordings, joining segments, montages.
 const { spawn, execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
 let ffmpegPath = 'ffmpeg';
-let ffprobePath = 'ffprobe';
 
 function resolve(custom) {
   const candidates = [];
   if (custom) candidates.push(custom);
-  // The installer ships ffmpeg and ffprobe in resources\ffmpeg (package.json → build.extraResources).
+  // The installer ships ffmpeg in resources\ffmpeg (package.json → build.extraResources).
   if (process.resourcesPath) candidates.push(path.join(process.resourcesPath, 'ffmpeg', 'ffmpeg.exe'));
   try {
     const out = execFileSync('where', ['ffmpeg'], { encoding: 'utf8', windowsHide: true });
@@ -19,8 +18,6 @@ function resolve(custom) {
   for (const c of candidates) {
     if (c && fs.existsSync(c)) {
       ffmpegPath = c;
-      const probe = path.join(path.dirname(c), 'ffprobe.exe');
-      ffprobePath = fs.existsSync(probe) ? probe : 'ffprobe';
       return c;
     }
   }
@@ -46,17 +43,28 @@ function run(bin, args, { onProgress, totalSeconds } = {}) {
   });
 }
 
-async function probe(file) {
-  const out = await run(ffprobePath, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file]);
-  const j = JSON.parse(out);
-  const v = j.streams.find(s => s.codec_type === 'video');
-  const [num, den] = (v?.avg_frame_rate || '60/1').split('/').map(Number);
-  return {
-    duration: parseFloat(j.format.duration) || 0,
-    width: v?.width, height: v?.height,
-    fps: den ? Math.round(num / den) : 60,
-    hasAudio: j.streams.some(s => s.codec_type === 'audio'),
-  };
+// Reads the input header that `ffmpeg -i` prints, so the installer needs no ffprobe.exe (83 MB).
+// ffmpeg exits 1 here ("At least one output file must be specified"): only a missing "Input #0" is a failure.
+function probe(file) {
+  return new Promise((resolveP, reject) => {
+    const p = spawn(ffmpegPath, ['-hide_banner', '-i', file], { windowsHide: true });
+    let err = '';
+    p.stderr.on('data', d => { err += d; });
+    p.on('error', reject);
+    p.on('close', () => {
+      if (!/^Input #0/m.test(err)) return reject(new Error(`ffmpeg could not read ${path.basename(file)}: ${err.trim().split('\n').slice(-3).join('\n')}`));
+      const d = /Duration: (\d+):(\d+):([\d.]+)/.exec(err);
+      const v = /Stream #0:\d+.*?: Video: .*/.exec(err)?.[0] || '';
+      const size = /, (\d{2,5})x(\d{2,5})\b/.exec(v);
+      const fps = parseFloat(/([\d.]+) fps/.exec(v)?.[1]);
+      resolveP({
+        duration: d ? +d[1] * 3600 + +d[2] * 60 + +d[3] : 0,
+        width: size ? +size[1] : undefined, height: size ? +size[2] : undefined,
+        fps: fps ? Math.round(fps) : 60,
+        hasAudio: /Stream #0:\d+.*?: Audio:/.test(err),
+      });
+    });
+  });
 }
 
 const ENCODERS = {

@@ -135,6 +135,7 @@ const CLASS = w => /^(ak47|m4a1|m4a1_silencer|famas|galilar|aug|sg556)$/.test(w)
 const AUTOMATIC = new Set(['rifle', 'smg', 'heavy']);
 const STOP_CLASSES = new Set(['rifle', 'sniper', 'pistol']); // run-and-gun weapons don't need a stop
 const FRESH = 32;   // a first bullet comes after at least half a second without shooting
+const FAST_REACTION = 150; // ms: a fresh shot this soon after an enemy appeared is quicker than human visual reaction
 const SPRAY = 12;   // shots this close together belong to one spray
 const accurateSpeed = (w, scoped) => { const s = MAX_SPEED[w] ?? 230; return 0.34 * (Array.isArray(s) ? (scoped ? s[1] : s[0]) : s); };
 
@@ -186,7 +187,32 @@ function finalNumbers(c) {
     headHits: ratio(c.head, c.hits), hits: c.hits, shots: c.shots,
     timeToDamage: median(c.ttd), timeToDamageN: c.ttd.length,
     crosshair: median(c.xhair), crosshairN: c.xhair.length,
+    reaction: median(c.reaction), reactionN: c.reaction.length,
+    fastReactions: ratio(c.reaction.filter(ms => ms <= FAST_REACTION).length, c.reaction.length),
   };
+}
+
+// Numbers sharper than legit players usually get. From 1,300+ player-matches in 231 Premier and
+// matchmaking demos (November 2026): "unusual" is past what about 1 in 100 reached, "very" about
+// 1 in 1000. With fewer samples than `min`, one lucky streak would decide, so nothing is flagged.
+const AIM_ODD = [
+  { k: 'reaction', n: 'reactionN', min: 15, low: true, unusual: 340, very: 310 },
+  { k: 'fastReactions', n: 'reactionN', min: 15, unusual: 0.18, very: 0.23 },
+  { k: 'timeToDamage', n: 'timeToDamageN', min: 10, low: true, unusual: 360, very: 330 },
+  { k: 'crosshair', n: 'crosshairN', min: 15, low: true, unusual: 2.2, very: 1.7 },
+  { k: 'firstBullet', n: 'firstBulletN', min: 15, unusual: 0.52, very: 0.62 },
+];
+// { stat key: 'unusual' | 'very' } for the flagged stats of one player's finalNumbers().
+function aimOddity(x) {
+  const out = {};
+  for (const o of AIM_ODD) {
+    const v = x[o.k];
+    if (v == null || !(x[o.n] >= o.min)) continue;
+    const past = t => (o.low ? v <= t : v >= t);
+    if (past(o.very)) out[o.k] = 'very';
+    else if (past(o.unusual)) out[o.k] = 'unusual';
+  }
+  return out;
 }
 
 // The Aim tab: every player of the match, with the moments worth a look for each.
@@ -199,15 +225,16 @@ function summarizeAim(facts, core, mySteamId) {
   const when = tick => { const r = roundOf(tick); return { round: r.num, clock: Math.max(0, Math.round((tick - r.freezeEndTick) / tr)) }; };
   const players = Object.entries(facts.players).filter(([id, f]) => names[id] && f.shots.length + f.eng.length > 0).map(([id, f]) => {
     const { counts, moving, perRound } = aimNumbers(f, facts.weapons, tr, tick => roundOf(tick).num);
-    // Raw counts per round ([round, stop, first, spray, hits, head, shots, ttd, xhair]), pooled by the renderer.
-    const rounds = [...perRound].sort((a, b) => a[0] - b[0]).map(([num, x]) => [num, x.stop, x.first, x.spray, x.hits, x.head, x.shots, x.ttd, x.xhair]);
+    // Raw counts per round ([round, stop, first, spray, hits, head, shots, ttd, xhair, reaction]), pooled by the renderer.
+    const rounds = [...perRound].sort((a, b) => a[0] - b[0]).map(([num, x]) => [num, x.stop, x.first, x.spray, x.hits, x.head, x.shots, x.ttd, x.xhair, x.reaction]);
     const byClass = Object.fromEntries(Object.entries(counts.byClass).map(([k, x]) => [k, {
       shots: x.shots, accuracy: ratio(x.hits, x.shots), counterStrafe: ratio(x.stop[0], x.stop[1]), counterStrafeN: x.stop[1], firstBullet: ratio(x.first[0], x.first[1]), firstBulletN: x.first[1],
     }]));
     // Engagements lost while moving: first bullets at a visible enemy, too fast to be accurate, that missed.
     const moments = moving.map(m => ({ ...m, ...when(m.tick) }));
     const slow = f.eng.filter(e => e[5] === 2 && e[6] === 2).map(e => ({ tick: e[0], enemy: names[e[1]] || 'an enemy', err: e[2], dist: e[3], ...when(e[0]) }));
-    return { steamid: id, name: names[id], team: team[id] || null, mine: id === mySteamId, ...finalNumbers(counts), byClass, rounds, moving: moments.slice(0, 40), caught: slow.slice(0, 40) };
+    const numbers = finalNumbers(counts);
+    return { steamid: id, name: names[id], team: team[id] || null, mine: id === mySteamId, ...numbers, odd: aimOddity(numbers), byClass, rounds, moving: moments.slice(0, 40), caught: slow.slice(0, 40) };
   });
   players.sort((a, b) => (b.mine - a.mine) || (team[a.steamid] || '').localeCompare(team[b.steamid] || '') || a.name.localeCompare(b.name));
   // First round of each half after the first (sides switch): markers on the progression chart.
@@ -223,4 +250,4 @@ function aimTotals(facts, steamid) {
   return { stop: counts.stop, first: counts.first, spray: counts.spray, hits: counts.hits, head: counts.head, shots: counts.shots, ttd: counts.ttd, reaction: counts.reaction, xhair: counts.xhair.map(v => Math.round(v * 10) / 10) };
 }
 
-module.exports = { AimCollector, AIM_VERSION, summarizeAim, aimTotals, accurateSpeed };
+module.exports = { AimCollector, AIM_VERSION, summarizeAim, aimTotals, accurateSpeed, aimOddity, AIM_ODD, FAST_REACTION };

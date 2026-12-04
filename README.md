@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Ze-Chr0ME/demo_lab/releases/latest"><b>Download V1.05</b></a> ·
+  <a href="https://github.com/Ze-Chr0ME/demo_lab/releases/latest"><b>Download V1.06</b></a> ·
   <a href="#-features">Features</a> ·
   <a href="#-install">Install</a> ·
   <a href="#-making-clips">Making clips</a> ·
@@ -33,11 +33,13 @@ heatmaps and a 2D replay. It also spots your best moments (multi-kills, clutches
 and records them as clips through [HLAE](https://www.advancedfx.org/) while you keep using your PC.
 Analysis runs on your PC, with no subscription. Sharing clips, lineup pictures or short codes uses online hosting.
 
-**[V1.05](https://github.com/Ze-Chr0ME/demo_lab/releases/tag/v1.0.5)** reads demos recorded after the 2026-11-11 CS2 update,
-adds result, map, mode, period, rating, highlight and source filters to the match list, and shows per-storage-unit value history on the Inventory page.
+**[V1.06](https://github.com/Ze-Chr0ME/demo_lab/releases/tag/v1.0.6)** adds an **Investments** page that tracks what your skins cost and what they are worth now,
+with imports from the Steam Market, the CS2 store and CS.Money. It also adds **Flick**, **Fast reaction** and **Lucky** highlight tags,
+grouped top menus with player search, and a smaller installer.
+V1.05 read demos recorded after the 2026-11-11 CS2 update and added match-list filters and storage-unit value history.
 The rewritten UI brings a consistent look across every page, a customizable Overview, a dedicated
 Highlights browser, and Training with 100 built-in scenarios across 10 maps.
-The installer and updater use version `1.0.5`.
+The installer and updater use version `1.0.6`.
 
 ## ✨ Features
 
@@ -49,10 +51,11 @@ The installer and updater use version `1.0.5`.
 | 🗺️ **Maps** | Zoomable heatmaps of kills, deaths, damage and grenades over all your matches on a map |
 | 💀 **Death review** | Every death checked for what went wrong: died alone, not traded, grenades unused, caught off guard… |
 | ⚖️ **Compare** | You against any player from your demos, or against the median of your lobbies |
+| 📈 **Investments** | What you paid for your skins against what they are worth now, after your selling fee. Imports Steam Market buys and sales, CS2 store purchases and CS.Money purchases |
 | 💰 **Inventory** | Steam Market or Skinport prices in your currency, floats, patterns, stickers, trade-protected items, storage units and value history |
 | 🎯 **Training** | 100 built-in scenarios across 10 maps, custom bot scenarios, Aim Botz warm-up, a procedural training map and session results |
 | 💨 **Utility** | Your grenade lineups under Training, with a practice quiz and share codes including screenshots |
-| ⭐ **Highlights** | Highlights from every parsed match, with weapon, map, kill-type and star filters and a recording queue |
+| ⭐ **Highlights** | Highlights from every parsed match, with weapon, map, kill-type and star filters, Flick, Fast reaction and Lucky tags, and a recording queue |
 | 🎬 **Clips & montages** | Record in the background, choose a target file size, make montages and publish a shareable highlights page |
 | 📥 **Downloads** | Steam matches including Scrimmage and Rush, plus FACEIT demo downloads |
 | 🎨 **Themes** | Neon team logos and map backdrops taken from your own CS2 install |
@@ -81,6 +84,10 @@ and **Customize overview**; the lineup library lives under **Training → Utilit
   </tr>
 
   <tr>
+    <td width="50%"><img src="docs/screenshots/investments.jpg" alt="Investments page with paid, worth now and profit"><p align="center"><b>Investments</b>: paid, worth now and profit</p></td>
+    <td width="50%"><img src="docs/screenshots/csmoney.jpg" alt="CS.Money purchase import review"><p align="center"><b>CS.Money import</b>: review purchases before adding them</p></td>
+  </tr>
+  <tr>
     <td width="50%"><img src="docs/screenshots/themes.jpg" alt="Team themes"><p align="center"><b>Team themes</b>: logos as neon signs</p></td>
     <td width="50%"><img src="docs/screenshots/theme-map.jpg" alt="Map theme"><p align="center"><b>Map themes</b>: a backdrop that moves as you scroll</p></td>
   </tr>
@@ -90,7 +97,7 @@ and **Customize overview**; the lineup library lives under **Training → Utilit
 
 ### Installer (recommended)
 
-1. Download **[CS2-DemoLab-Setup-1.0.5.exe](https://github.com/Ze-Chr0ME/demo_lab/releases/download/v1.0.5/CS2-DemoLab-Setup-1.0.5.exe)** (V1.05) and run it.
+1. Download **[CS2-DemoLab-Setup-1.0.6.exe](https://github.com/Ze-Chr0ME/demo_lab/releases/download/v1.0.6/CS2-DemoLab-Setup-1.0.6.exe)** (V1.06) and run it.
    Future versions appear on the [latest release page](https://github.com/Ze-Chr0ME/demo_lab/releases/latest).
    It installs for your Windows account only (no admin rights), with ffmpeg included.
 2. Open the **player card → Settings → Recording** and click **Check for updates → Install HLAE**.
@@ -114,9 +121,9 @@ You need:
 
 - **Windows 10/11 (64-bit)** with **Steam** and **CS2** (start CS2 once so its folders exist)
 - **[Node.js](https://nodejs.org) 22.12+** (LTS)
-- **ffmpeg** with `ffprobe`, for example the [gyan.dev essentials build](https://www.gyan.dev/ffmpeg/builds/)
+- **ffmpeg**, for example the [gyan.dev essentials build](https://www.gyan.dev/ffmpeg/builds/)
   or `winget install Gyan.FFmpeg`. DemoLab looks on your `PATH`, in `C:\ffmpeg\bin` and in `C:\ffmpeg`;
-  anywhere else, set it in **Settings → Output → ffmpeg**. `ffprobe.exe` must sit next to `ffmpeg.exe`.
+  anywhere else, set it in **Settings → Output → ffmpeg**.
 - The **[Visual C++ Redistributable x64](https://aka.ms/vs/17/release/vc_redist.x64.exe)**, used by the demo parser
 
 Then:
@@ -126,7 +133,7 @@ Then:
 2. Install HLAE from **Settings → Recording**, as above.
 
 To build the installer yourself: `npm install --no-save electron-builder@26`, then `npm run dist`. It copies
-the ffmpeg and ffprobe found on your PC into the installer and writes it to `dist\`.
+the ffmpeg found on your PC into the installer and writes it to `dist\`.
 
 </details>
 

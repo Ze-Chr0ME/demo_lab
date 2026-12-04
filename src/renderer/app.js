@@ -66,6 +66,19 @@ const pct = (a, b) => (b ? Math.round(100 * a / b) : 0);
 const fmtNum = n => Math.round(n).toLocaleString(UI_LOCALE);
 const resultOf = (mine, enemy) => (mine > enemy ? 'w' : mine < enemy ? 'l' : 'd');
 const spinner = (px = 24) => h('span', { class: 'spinner', style: { width: `${px}px`, height: `${px}px` } });
+// Warning marks for numbers sharper than legit players usually get (Aim, Integrity) or flagged
+// behaviour (Scoreboard): ▲ unusual, a red ! very unusual. `level` is 'unusual' | 'very'.
+const WARN_LABEL = { unusual: 'Unusual', very: 'Very unusual' };
+const warnMark = (level, title) => (level === 'unusual' || level === 'very'
+  ? h('span', { class: `warn-mark ${level}`, title: title || WARN_LABEL[level], 'aria-label': WARN_LABEL[level] }, level === 'very' ? '!' : '▲') : null);
+const worseWarn = (...levels) => (levels.includes('very') ? 'very' : levels.includes('unusual') ? 'unusual' : null);
+// The colour key under the tables: only the parts a table uses.
+function warnKey({ aim = false, behaviour = false, rating = false } = {}) {
+  return h('div', { class: 'warn-key' }, h('span', { class: 'wk-title' }, 'Key'),
+    rating ? h('span', {}, h('b', {}, 'Rating'), h('i', { class: 'wk-dot good' }), '1.15+', h('i', { class: 'wk-dot' }), '0.85–1.14', h('i', { class: 'wk-dot bad' }), 'below 0.85') : null,
+    aim ? h('span', {}, h('b', {}, 'Aim & reaction'), warnMark('unusual'), 'unusual', warnMark('very'), 'very unusual', h('small', {}, '(sharper than legit players usually get · not proof)')) : null,
+    behaviour ? h('span', {}, h('b', {}, 'Behaviour'), warnMark('unusual'), 'flagged', h('small', {}, '(hurts the team)')) : null);
+}
 
 // ---------- State ----------
 const state = {
@@ -80,12 +93,39 @@ const state = {
 // Page navigation keeps the selected player.
 document.querySelectorAll('.nav-btn, .brand').forEach(b => b.addEventListener('click', () => {
   if (b.dataset.view === 'compare') state.cmp.a = state.who;
+  // A picked page closes its group's menu until the pointer leaves the group
+  const g = b.closest('.nav-group');
+  if (g) { g.classList.add('shut'); document.activeElement?.blur(); }
   showView(b.dataset.view);
 }));
+// Grouped top bar: the group button opens the page last used in that group, its menu lists all of them.
+document.querySelectorAll('.nav-group').forEach(g => {
+  g.addEventListener('pointerleave', () => g.classList.remove('shut'));
+  g.addEventListener('keydown', e => {
+    const items = [...g.querySelectorAll('.nav-item')], i = items.indexOf(document.activeElement);
+    if (e.key === 'Escape') { g.classList.add('shut'); g.querySelector('.nav-head').focus(); }
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      g.classList.remove('shut');
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      items[i < 0 ? (step > 0 ? 0 : items.length - 1) : (i + step + items.length) % items.length].focus();
+    } else return;
+    e.preventDefault(); e.stopPropagation();
+  });
+  g.addEventListener('focusout', e => { if (!g.contains(e.relatedTarget)) g.classList.remove('shut'); });
+});
+function markNav(v) {
+  if (v === 'utility') v = 'training'; // Utility is one of the Training page's cards
+  document.querySelectorAll('.topnav > .nav-btn, .nav-item').forEach(b => b.classList.toggle('active', b.dataset.view === v));
+  document.querySelectorAll('.nav-group').forEach(g => {
+    const on = !!g.querySelector(`.nav-item[data-view="${v}"]`);
+    g.classList.toggle('active', on);
+    g.querySelector('.nav-head').classList.toggle('active', on);
+    if (on) g.querySelector('.nav-head').dataset.view = v;
+  });
+}
 function showView(v) {
-  // Utility is one of the Training page's cards
-  document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.view === (v === 'utility' ? 'training' : v)));
-  $('#meCard').classList.toggle('active', v === 'themes' || v === 'settings');
+  markNav(v);
+  $('#gearBtn').classList.toggle('active', v === 'themes' || v === 'settings');
   closeMeMenu();
   document.querySelectorAll('.view').forEach(s => s.classList.toggle('active', s.id === `view-${v}`));
   state.view = v;
@@ -102,6 +142,7 @@ function showView(v) {
   if (v === 'settings') renderSettings();
   if (v === 'compare') renderCompare();
   if (v === 'inventory') renderInventory();
+  if (v === 'investments') renderInvestments();
   if (v === 'highlights') renderHighlights();
   pageBackdrop();
   Scene.follow($(`#view-${v}`));
@@ -116,6 +157,7 @@ function rerender() {
   if (state.view === 'training') renderTraining();
   if (state.view === 'compare') renderCompare();
   if (state.view === 'inventory') renderInventory();
+  if (state.view === 'investments') renderInvestments();
   if (state.view === 'highlights') renderHighlights(false);
   if (state.view === 'matches') { renderDemoList(); renderDetail(); }
 }
@@ -313,48 +355,57 @@ function renderStatus() {
   renderMeCard();
 }
 
-// The signed-in player at the right of the top bar.
+// The player box at the right of the top bar: whose stats are shown (you, or the player picked in the
+// search). Clicking it turns it into the player search; the gear next to it holds Theme and Settings.
 function renderMeCard() {
   const e = state.env;
+  const el = $('#whoCard');
+  if (state.who) {
+    const name = state.other?.name || state.players?.players.find(p => p.steamid === state.who)?.name || 'Loading…';
+    const n = state.other?.matches?.length;
+    return el.replaceChildren(
+      avatar(name, state.who),
+      h('span', { class: 'me-text' },
+        h('span', { class: 'me-name' }, name),
+        h('span', { class: 'me-sub viewing' }, n != null ? `Viewing · ${n} match${n === 1 ? '' : 'es'}` : 'Viewing')),
+      h('button', { class: 'ps-back', type: 'button', title: 'Back to your own stats',
+        onmousedown: ev => ev.preventDefault(),
+        onclick: ev => { ev.preventDefault(); ev.stopPropagation(); selectPlayer(null); } },
+      icon('<path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>')));
+  }
   const name = state.profile?.name || e?.steamUser?.name || 'Unknown player';
   const n = state.profile?.matches.length;
-  const el = $('#meCard');
-  el.onclick = () => ($('#meMenu').classList.contains('hidden') ? openMeMenu() : closeMeMenu());
   el.replaceChildren(
     avatar(name, e?.mySteamId),
-    h('div', { class: 'me-text' },
-      h('div', { class: 'me-name' }, name),
-      h('div', { class: `me-sub ${e?.mySteamId ? '' : 'bad'}` }, e?.mySteamId ? (n != null ? `${n} match${n === 1 ? '' : 'es'} analyzed` : 'Steam account') : 'Set your SteamID in Settings')),
-    icon('<path d="M7 10l5 5 5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>', 'class="me-chev"'),
-  );
+    h('span', { class: 'me-text' },
+      h('span', { class: 'me-name' }, name),
+      h('span', { class: `me-sub ${e?.mySteamId ? '' : 'bad'}` }, e?.mySteamId ? (n != null ? `${n} match${n === 1 ? '' : 'es'} analyzed` : 'Steam account') : 'Set your SteamID in Settings')));
 }
+$('#gearBtn').addEventListener('click', () => ($('#meMenu').classList.contains('hidden') ? openMeMenu() : closeMeMenu()));
 
-// The menu under the player card: your stats, the Theme page and Settings.
+// The gear menu: the Theme page, the Overview editor and Settings.
 const ME_MENU = [
-  ['overview', 'My stats', ICONS.stats],
   ['themes', 'Theme', '<circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 3.5a8.5 8.5 0 0 0 0 17z" fill="currentColor"/>'],
   ['customize', 'Customize overview', '<rect x="3" y="3" width="8" height="10" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="13" y="3" width="8" height="5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="3" y="16" width="8" height="5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M13.5 20.5v-2.6l5.2-5.2a1.8 1.8 0 0 1 2.6 2.6l-5.2 5.2z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>'],
   ['settings', 'Settings', '<circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1" stroke="currentColor" stroke-width="1.8"/>'],
 ];
 function openMeMenu() {
   const e = state.env;
-  const mine = state.view === 'overview' && !state.who;
   $('#meMenu').replaceChildren(
     e?.mySteamId ? h('div', { class: 'me-menu-id' }, state.profile?.name ? h('b', {}, state.profile.name) : null, `SteamID ${e.mySteamId}`) : null,
     ...ME_MENU.filter(([v]) => v !== 'customize' || e?.mySteamId).map(([v, label, d]) => h('button', {
-      class: `me-item ${(v === 'overview' ? mine && !state.ovEdit : v === 'customize' ? state.view === 'overview' && state.ovEdit : state.view === v) ? 'on' : ''}`,
+      class: `me-item ${(v === 'customize' ? state.view === 'overview' && state.ovEdit : state.view === v) ? 'on' : ''}`,
       onclick: () => {
         if (v === 'customize') { if (state.view !== 'overview') showView('overview'); closeMeMenu(); return customizeOverview(); }
-        if (v === 'overview') selectPlayer(null);
-        showView(v === 'overview' && !e?.mySteamId ? 'settings' : v);
+        showView(v);
       },
     }, icon(d), label)));
   $('#meMenu').classList.remove('hidden');
-  $('#meCard').classList.add('open');
+  $('#gearBtn').classList.add('open');
 }
 function closeMeMenu() {
   $('#meMenu').classList.add('hidden');
-  $('#meCard').classList.remove('open');
+  $('#gearBtn').classList.remove('open');
 }
 document.addEventListener('mousedown', e => { if (!e.target.closest('.me-wrap')) closeMeMenu(); });
 document.addEventListener('keydown', e => {
@@ -410,6 +461,7 @@ async function loadOther() {
   const p = await api.profile(who).catch(e => ({ error: e.message, steamid: who, matches: [] }));
   if (state.who !== who) return;
   state.other = p;
+  renderMeCard();
   rerender();
 }
 function selectPlayer(steamid) {
@@ -421,6 +473,7 @@ function selectPlayer(steamid) {
     state.who = who;
     state.other = null;
     if (who) loadOther();
+    renderMeCard();
   }
   if (changed || povChanged) {
     state.demoRequest = (state.demoRequest || 0) + 1;
@@ -814,24 +867,90 @@ const SB_COLS = [
 ];
 const SB_BASIC = 9; // K … Rating
 
+// Lenses: the same rows, another set of columns after K, D, A and +/-.
+// [header, tooltip, sort value, display, cell class, warning level (optional)]
+const sbAvg = (a, b) => (b ? a / b : null);
+const sbFix = (v, d = 1, unit = '') => (v == null ? '—' : `${v.toFixed(d)}${unit}`);
+const SB_UTILITY = [
+  ['Flash', 'Flashbangs thrown', p => p.thrown?.flash ?? 0],
+  ['EF', 'Enemies flashed (for at least 0.5 s)', p => p.enemiesFlashed],
+  ['Blind', 'Average time each flashed enemy stayed blind', p => sbAvg(p.enemyBlindTime, p.enemiesFlashed) ?? -1, p => sbFix(sbAvg(p.enemyBlindTime, p.enemiesFlashed), 2, ' s')],
+  ['EF / flash', 'Enemies flashed per flashbang thrown', p => sbAvg(p.enemiesFlashed, p.thrown?.flash) ?? -1, p => sbFix(sbAvg(p.enemiesFlashed, p.thrown?.flash), 2)],
+  ['FA', 'Flash assists', p => p.flashAssists],
+  ['HE', 'HE grenades thrown', p => p.thrown?.he ?? 0],
+  ['HE dmg', 'Average damage to enemies per HE grenade thrown', p => sbAvg(p.heDamage, p.thrown?.he) ?? -1, p => sbFix(sbAvg(p.heDamage, p.thrown?.he))],
+  ['Molly', 'Molotovs and incendiaries thrown', p => p.thrown?.fire ?? 0],
+  ['Fire dmg', 'Average damage to enemies per molotov or incendiary thrown', p => sbAvg(p.fireDamage, p.thrown?.fire) ?? -1, p => sbFix(sbAvg(p.fireDamage, p.thrown?.fire))],
+  ['Smoke', 'Smoke grenades thrown', p => p.thrown?.smoke ?? 0],
+  ['UD', 'Utility damage to enemies (HE and molotov/incendiary)', p => p.utilityDamage],
+];
+// Flags: past what about 1 player in 20 does in a match (231 demos of the user's lobbies, Nov 2026).
+const SB_BEHAVIOUR = [
+  ['TDMG', 'Damage dealt to teammates, by guns and grenades. Flagged from 100.', p => p.teamDamage ?? 0, null, null, p => (p.teamDamage >= 100 ? 'unusual' : null)],
+  ['TK', 'Teammates killed. Flagged from 1.', p => p.teamKills, null, null, p => (p.teamKills >= 1 ? 'unusual' : null)],
+  ['TF', 'Teammates flashed (for at least 0.5 s). Flagged from 8.', p => p.teamFlashed ?? 0, null, null, p => (p.teamFlashed >= 8 ? 'unusual' : null)],
+  ['Team blind', 'Seconds teammates spent blind from this player’s flashbangs, added up', p => p.teamBlindTime ?? 0, p => (p.teamBlindTime ? `${p.teamBlindTime.toFixed(1)} s` : '0')],
+  ['HE-T', 'HE grenade damage to teammates', p => p.teamHeDamage ?? 0],
+  ['Fire-T', 'Molotov and incendiary damage to teammates', p => p.teamFireDamage ?? 0],
+];
+const SB_LENSES = [['performance', 'Performance'], ['utility', 'Utility'], ['behaviour', 'Behaviour']];
+const SB_DEFAULT_SORT = { performance: 'Rating', utility: 'UD', behaviour: 'TDMG' };
+
+// The Integrity result for the scoreboard's warnings, only if this match was already checked
+// (the check itself takes about 10 s, so the scoreboard never starts it).
+function sbIntegrity() {
+  const d = state.demo;
+  if (state.integ?.id === d.id && state.integ.value) return state.integ.value;
+  if (state.sbInteg?.id === d.id) return state.sbInteg.value;
+  if (state.sbIntegLoading !== d.id) {
+    state.sbIntegLoading = d.id;
+    api.integrityCached(d.path)
+      .then(v => { state.sbInteg = { id: d.id, value: v }; })
+      .catch(() => { state.sbInteg = { id: d.id, value: null }; })
+      .finally(() => { if (state.sbIntegLoading === d.id) state.sbIntegLoading = null; if (state.demo?.id === d.id && state.tab === 'scoreboard' && state.sbInteg?.value) renderDetail(); });
+  }
+  return null;
+}
+const openIntegrity = steamid => { state.integPlayer = steamid; state.tab = 'integrity'; renderDetail(); };
+// One player's integrity warning: level and the signals behind it.
+function integWarn(ip) {
+  if (!ip || ip.level === 'normal') return null;
+  const why = ip.signals.filter(s => s.level !== 'normal').map(s => `${s.label}: ${s.display}`);
+  return { level: ip.level, text: `Integrity: ${WARN_LABEL[ip.level].toLowerCase()} · ${why.join(' · ')}\nNot proof. Click to see the moments behind it.` };
+}
+
 function scoreboardView() {
   const pending = statsPending();
   if (pending) return pending;
   const st = state.stats.value;
-  const sort = state.sbSort || { col: 'Rating', dir: -1 };
-  const col = SB_COLS.find(c => c[0] === sort.col) || SB_COLS.at(-1);
-  const me = state.analysis?.player?.steamid;
+  const lens = SB_LENSES.some(([k]) => k === state.sbLens) ? state.sbLens : 'performance';
   const detailed = !!state.sbDetailed;
-  const cols = detailed ? SB_COLS : SB_COLS.slice(0, SB_BASIC);
+  const integ = sbIntegrity();
+  const integBy = new Map((integ?.players || []).map(p => [p.steamid, p]));
+  const integCol = ['Integrity', 'Overall result of the Integrity check (aim and game-sense anomalies). Not proof.', p => integBy.get(p.steamid)?.points ?? -1,
+    p => { const w = integWarn(integBy.get(p.steamid)); return !integ ? '—' : !integBy.has(p.steamid) ? '—' : w ? [warnMark(w.level, w.text), WARN_LABEL[w.level]] : h('span', { class: 'integ-ok-text' }, 'Normal'); }];
+  const cols = lens === 'utility' ? [...SB_COLS.slice(0, 4), ...SB_UTILITY]
+    : lens === 'behaviour' ? [...SB_COLS.slice(0, 4), ...SB_BEHAVIOUR, integCol]
+      : detailed ? SB_COLS : SB_COLS.slice(0, SB_BASIC);
+  const sort0 = state.sbSort || { col: 'Rating', dir: -1 };
+  const sort = cols.some(c => c[0] === sort0.col) ? sort0 : { col: SB_DEFAULT_SORT[lens], dir: -1 };
+  const col = cols.find(c => c[0] === sort.col) || cols[0];
+  const me = state.analysis?.player?.steamid;
   // Both sides, or only what everyone did as CT / as T (like HLTV). Older results have no `sides`.
   const side = st.sides && state.sbSide in st.sides ? state.sbSide : null;
   const teams = side ? st.sides[side].teams : st.teams;
+  let flagged = false;
+  const cellOf = ([, , val, fmt, cls, warn], p) => {
+    const w = warn?.(p);
+    if (w) flagged = true;
+    return h('td', { class: [cls ? cls(p) : '', w ? `flag-${w}` : ''].join(' ').trim() }, w ? warnMark(w, 'Flagged: hurts the team') : null, fmt ? fmt(p) : val(p));
+  };
   const table = t => {
     const other = teams.find(o => o !== t);
     // On one side the team score is the rounds won on it, so compare it with the rounds lost there.
     const lost = side ? t.played - t.score : other.score;
     const rows = [...t.players].sort((x, y) => sort.dir * (col[2](x) - col[2](y)) || x.name.localeCompare(y.name));
-    return h('table', { class: `sb sb-score ${detailed ? 'detailed' : ''}` },
+    return h('table', { class: `sb sb-score lens-${lens} ${detailed || lens !== 'performance' ? 'detailed' : ''}` },
       h('thead', {}, h('tr', {},
         h('th', { class: 'team' },
           h('span', { class: `team-score score-${t.score > lost ? 'w' : t.score < lost ? 'l' : 'd'}`, title: side ? `Rounds won as ${side}: ${t.score} of ${t.played}` : null }, side ? `${t.score}–${lost}` : t.score),
@@ -842,19 +961,30 @@ function scoreboardView() {
           title: tip, class: `${sort.col === k ? 'sorted' : ''} ${k === 'Multi' || k === 'Clutch' ? 'wide' : ''}`,
           onclick: () => { state.sbSort = { col: k, dir: sort.col === k ? -sort.dir : -1 }; renderDetail(); },
         }, k, sort.col === k ? (sort.dir < 0 ? ' ▾' : ' ▴') : '')))),
-      h('tbody', {}, ...rows.map(p => h('tr', { class: p.steamid === me ? 'me' : '', title: `View the match as ${p.name}`, onclick: pick(p.steamid) },
-        h('td', { class: 'name' }, steamAvatar(p.name, p.steamid, 'sm'), p.name,
-          h('button', { class: 'sb-profile', title: `${p.name}’s stats over all your demos`, onclick: e => { e.stopPropagation(); openPlayer(p.steamid); } }, icon(ICONS.stats))),
-        ...cols.map(([, , val, fmt, cls]) => h('td', { class: cls ? cls(p) : '' }, fmt ? fmt(p) : val(p)))))),
+      h('tbody', {}, ...rows.map(p => {
+        const w = integWarn(integBy.get(p.steamid));
+        return h('tr', { class: p.steamid === me ? 'me' : '', title: `View the match as ${p.name}`, onclick: pick(p.steamid) },
+          h('td', { class: 'name' }, steamAvatar(p.name, p.steamid, 'sm'), p.name,
+            w ? h('button', { class: 'sb-warn', title: w.text, onclick: e => { e.stopPropagation(); openIntegrity(p.steamid); } }, warnMark(w.level, w.text)) : null,
+            h('button', { class: 'sb-profile', title: `${p.name}’s stats over all your demos`, onclick: e => { e.stopPropagation(); openPlayer(p.steamid); } }, icon(ICONS.stats))),
+          ...cols.map(c => cellOf(c, p)));
+      })),
     );
   };
+  const tables = teams.map(t => h('div', { class: 'sb-wrap' }, table(t)));
+  const anyWarn = !!integ?.players.some(p => p.level !== 'normal');
   return [
     h('div', { class: 'section-head' }, h('h3', {}, 'Scoreboard'),
-      h('button', { class: 'chip-toggle sb-mode', 'aria-pressed': String(detailed), title: 'Switch scoreboard detail', onclick: () => { state.sbDetailed = !detailed; renderDetail(); } }, pickSvg(PICK_ICONS[detailed ? 'layers' : 'list']), detailed ? 'Advanced' : 'Simple'),
+      h('div', { class: 'tabs sb-lens', title: 'Which numbers to show next to kills and deaths' }, ...SB_LENSES.map(([k, l]) =>
+        h('button', { class: lens === k ? 'on' : '', 'aria-pressed': String(lens === k), onclick: () => { state.sbLens = k; renderDetail(); } }, l))),
+      lens === 'performance' ? h('button', { class: 'chip-toggle sb-mode', 'aria-pressed': String(detailed), title: 'Switch scoreboard detail', onclick: () => { state.sbDetailed = !detailed; renderDetail(); } }, pickSvg(PICK_ICONS[detailed ? 'layers' : 'list']), detailed ? 'Advanced' : 'Simple') : null,
       st.sides ? h('div', { class: 'tabs', title: 'Count everything, or only the rounds each player spent on one side' }, ...[[null, 'Both sides'], ['T', 'T side'], ['CT', 'CT side']].map(([v, l]) =>
         h('button', { class: `${side === v ? 'on' : ''} ${v ? 'side-' + v : ''}`, 'aria-pressed': String(side === v), title: l, 'aria-label': l, onclick: () => { state.sbSide = v; renderDetail(); } }, sideIcon(v || 'both')))) : null,
       h('span', { class: 'spacer' }), h('span', { class: 'hint' }, 'Sort by any column · click a player to see the match as them · the bars icon opens their stats')),
-    ...teams.map(t => h('div', { class: 'sb-wrap' }, table(t))),
+    lens === 'behaviour' && !integ ? h('div', { class: 'integ-note sb-integ-note' }, 'This match’s aim has not been checked yet, so the Integrity column and the warnings next to names are empty. ',
+      h('button', { class: 'btn', onclick: () => { state.tab = 'integrity'; renderDetail(); } }, 'Check it now (about 10 s)')) : null,
+    ...tables,
+    warnKey({ rating: lens === 'performance', aim: anyWarn, behaviour: lens === 'behaviour' || flagged }),
   ];
 }
 
@@ -2850,7 +2980,10 @@ function searchPlayers(q, idx) {
   const id = /^(?:.*\/profiles\/)?(7656\d{13})\/?$/.exec(q)?.[1] || null;
   const s = q.toLowerCase();
   let rows;
-  if (!s) rows = idx.players.filter(p => p.steamid !== idx.self).sort((a, b) => b.matches - a.matches || b.last - a.last);
+  if (!s) {
+    const me = idx.players.find(p => p.steamid === idx.self);
+    rows = [...(me ? [me] : []), ...idx.players.filter(p => p.steamid !== idx.self).sort((a, b) => b.matches - a.matches || b.last - a.last)];
+  }
   else {
     rows = idx.players.map(p => {
       if (id) return [p.steamid === id ? 3 : 0, p];
@@ -2886,9 +3019,9 @@ async function renderPlayerSearch() {
   h('span', { class: 'ps-main' },
     h('span', { class: 'ps-name' }, h('b', {}, p.name || p.steamid), p.steamid === idx.self ? h('span', { class: 'ps-you' }, 'you') : null,
       p.names.length > 1 ? h('span', { class: 'ps-aka' }, `aka ${p.names.slice(1, 3).join(', ')}${p.names.length > 3 ? '…' : ''}`) : null),
-    h('span', { class: 'ps-sub' }, [p.with === p.matches ? `${p.matches} match${p.matches === 1 ? '' : 'es'} with you` : p.against === p.matches ? `${p.matches} match${p.matches === 1 ? '' : 'es'} against you` : `${p.matches} match${p.matches === 1 ? '' : 'es'}`, p.with && p.with !== p.matches ? `${p.with} with you` : null, p.against && p.against !== p.matches ? `${p.against} against you` : null,
+    h('span', { class: 'ps-sub' }, p.steamid === idx.self ? `Your stats · ${p.matches} match${p.matches === 1 ? '' : 'es'}` : [p.with === p.matches ? `${p.matches} match${p.matches === 1 ? '' : 'es'} with you` : p.against === p.matches ? `${p.matches} match${p.matches === 1 ? '' : 'es'} against you` : `${p.matches} match${p.matches === 1 ? '' : 'es'}`, p.with && p.with !== p.matches ? `${p.with} with you` : null, p.against && p.against !== p.matches ? `${p.against} against you` : null,
       `last ${short(p.last)}`].filter(Boolean).join(' · ')))));
-  const title = q ? `${rows.length} player${rows.length === 1 ? '' : 's'}${rows.length > ps.rows.length ? ` · showing ${ps.rows.length}, type more to narrow` : ''}` : 'Players you met most';
+  const title = q ? `${rows.length} player${rows.length === 1 ? '' : 's'}${rows.length > ps.rows.length ? ` · showing ${ps.rows.length}, type more to narrow` : ''}` : 'You and the players you met most';
   ps.list.replaceChildren(
     h('div', { class: 'ps-head' }, title),
     ...(body.length ? body : [h('div', { class: 'ps-note' }, id
@@ -3730,12 +3863,13 @@ function highlightCard(hl) {
     h('div', { class: 'round-box' }, h('div', { class: 'l' }, 'Round'), h('div', { class: 'n' }, hl.round), h('div', { class: 'l' }, sideTag(hl.side))),
     h('div', {},
       h('div', { class: 'hl-title' }, ...hl.tags.filter(t => t.type !== 'special' || !hl.kills.some(k => k.flags.includes(t.label))).map(t => h('span', { class: `tag ${t.type}`, title: tagTitle(t, hl.kills.length) }, tagLabel(t, hl.kills.length))), clipped), // a special already on its kill line is not repeated
-      h('div', { class: 'kills' }, ...hl.kills.map(k => h('div', { class: 'kill' },
-        h('span', { class: 'w' }, k.weapon),
-        k.headshot ? h('span', { class: 'hs' }, 'HS') : null,
-        h('span', {}, '→ ', k.victim),
-        k.flags.length ? h('span', { class: 'f' }, k.flags.join(', ')) : null,
-      ))),
+      // Each kill as CS2's kill feed draws it (highlights.js killFeedParts): marks around the gun, then the victim.
+      h('div', { class: 'kills' }, ...hl.kills.map(k => { const f = killFeedParts(k); return h('div', { class: 'kill' },
+        ...f.before,
+        h('span', { class: 'w', title: k.weapon }, k.code ? weaponIcon(k.code) : k.weapon),
+        ...f.after,
+        h('span', { class: 'v' }, k.victim),
+      ); })),
     ),
     h('div', { class: 'hl-right' },
       h('div', { class: 'stars' }, stars(hl.score)),
@@ -4555,7 +4689,7 @@ function renderThemes() {
 function renderSettings() {
   const st = state.settings, e = state.env;
   const d = st.detection, t = st.timing;
-  const SPECIAL_LABELS = { noscope: 'No-scope', wallbang: 'Wallbang', smoke: 'Through smoke', blind: 'While flashed', jumpshot: 'Jumpshot', knife: 'Knife', zeus: 'Zeus', collateral: 'Collateral' };
+  const SPECIAL_LABELS = { noscope: 'No-scope', wallbang: 'Wallbang', smoke: 'Through smoke', blind: 'While flashed', jumpshot: 'Jumpshot', knife: 'Knife', zeus: 'Zeus', flick: 'Flick', fastReaction: 'Fast reaction', lucky: 'Lucky', collateral: 'Collateral' };
 
   const cards = [
     appUpdateCard(),
@@ -4697,6 +4831,7 @@ api.onDownloads(async e => {
 function updateDlCount() {
   const n = state.dl.matches.filter(m => ['available', 'queued', 'downloading', 'waiting'].includes(m.status)).length;
   $('#dlCount').textContent = n || '';
+  $('.nav-group[data-group="matches"]')?.classList.toggle('has-new', n > 0);
 }
 
 function renderDownloads() {

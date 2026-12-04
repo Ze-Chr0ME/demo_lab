@@ -3,6 +3,8 @@
 
 const TRADE_SECONDS = 5;   // a death is "traded" when a teammate kills the killer within this time
 const UTILITY = new Set(['hegrenade', 'inferno', 'molotov', 'incgrenade']);
+const FIRE = new Set(['inferno', 'molotov', 'incgrenade']);
+const THROWN = { flashbang: 'flash', hegrenade: 'he', molotov: 'fire', incgrenade: 'fire', smokegrenade: 'smoke', decoy: 'decoy' };
 
 const enemyKill = k => k.attacker && k.attacker !== k.victim && k.attackerTeam && k.attackerTeam !== k.victimTeam;
 
@@ -46,7 +48,10 @@ function buildMatchStats(core, events, mySteamId, opts = {}) {
     steamid: id, name: names[id] || id, team: team[id],
     rounds: 0, kills: 0, deaths: 0, assists: 0, flashAssists: 0, teamKills: 0, hsKills: 0,
     damage: 0, utilityDamage: 0, kastRounds: 0, firstKills: 0, firstDeaths: 0,
-    tradeKills: 0, tradedDeaths: 0, enemiesFlashed: 0, multi: { 2: 0, 3: 0, 4: 0, 5: 0 },
+    tradeKills: 0, tradedDeaths: 0, enemiesFlashed: 0, enemyBlindTime: 0,
+    thrown: { flash: 0, he: 0, fire: 0, smoke: 0, decoy: 0 }, heDamage: 0, fireDamage: 0,
+    teamDamage: 0, teamHeDamage: 0, teamFireDamage: 0, teamFlashed: 0, teamBlindTime: 0,
+    multi: { 2: 0, 3: 0, 4: 0, 5: 0 },
     clutches: { won: 0, played: 0, best: 0, vs: { 1: [0, 0], 2: [0, 0], 3: [0, 0], 4: [0, 0], 5: [0, 0] } }, // vs: [won, played]
     side: { T: { rounds: 0, won: 0, fk: 0, fd: 0 }, CT: { rounds: 0, won: 0, fk: 0, fd: 0 } },
   });
@@ -144,12 +149,30 @@ function buildMatchStats(core, events, mySteamId, opts = {}) {
   }
 
   for (const d of events.damage) {
-    if (!d.attacker || d.attacker === d.victim || !d.attackerTeam || d.attackerTeam === d.victimTeam || !on(d.attackerTeam) || !S[d.attacker]) continue;
-    S[d.attacker].damage += d.dmg;
-    if (UTILITY.has(d.weapon)) S[d.attacker].utilityDamage += d.dmg;
+    if (!d.attacker || d.attacker === d.victim || !d.attackerTeam || !on(d.attackerTeam) || !S[d.attacker]) continue;
+    const a = S[d.attacker], fire = FIRE.has(d.weapon);
+    if (d.attackerTeam === d.victimTeam) {
+      // Damage to teammates (the Behaviour lens), by grenades too.
+      a.teamDamage += d.dmg;
+      if (d.weapon === 'hegrenade') a.teamHeDamage += d.dmg;
+      else if (fire) a.teamFireDamage += d.dmg;
+      continue;
+    }
+    a.damage += d.dmg;
+    if (UTILITY.has(d.weapon)) a.utilityDamage += d.dmg;
+    if (d.weapon === 'hegrenade') a.heDamage += d.dmg;
+    else if (fire) a.fireDamage += d.dmg;
   }
   for (const b of events.blinds) {
-    if (b.attacker && b.attackerTeam && b.attackerTeam !== b.victimTeam && on(b.attackerTeam) && b.duration >= 0.5 && S[b.attacker]) S[b.attacker].enemiesFlashed++;
+    if (!b.attacker || b.attacker === b.victim || !b.attackerTeam || !on(b.attackerTeam) || b.duration < 0.5 || !S[b.attacker]) continue;
+    if (b.attackerTeam !== b.victimTeam) { S[b.attacker].enemiesFlashed++; S[b.attacker].enemyBlindTime += b.duration; }
+    else { S[b.attacker].teamFlashed++; S[b.attacker].teamBlindTime += b.duration; }
+  }
+  // Grenades thrown: [tick, round, steamid, x, y, z, weapon]; the side is the thrower's in that round.
+  const rosterOf = new Map(rounds.map(r => [r.num, r.roster]));
+  for (const [, round, id, , , , w] of events.throws || []) {
+    const kind = THROWN[w], p = rosterOf.get(round)?.[id];
+    if (kind && S[id] && p && on(p.team)) S[id].thrown[kind]++;
   }
 
   const players = Object.values(S).filter(s => s.rounds > 0).map(s => {
@@ -161,6 +184,8 @@ function buildMatchStats(core, events, mySteamId, opts = {}) {
       adr: s.damage / s.rounds,
       kast: 100 * s.kastRounds / s.rounds,
       kpr: s.kills / s.rounds,
+      enemyBlindTime: Math.round(s.enemyBlindTime * 100) / 100,
+      teamBlindTime: Math.round(s.teamBlindTime * 100) / 100,
     };
     out.rating = rating2(out);
     return out;

@@ -120,7 +120,7 @@ function extractExtra(file, core, first, last, index, flights) {
 // throw (weapon_fire) it came from, with how the player threw it (moves: from movementAround).
 function grenadePaths(file, first, last, throws, jumps, flights, moves) {
   const nades = [];
-  for (const f of flights?.join() || flightsOf(parser.parseGrenades(file), first, last)) {
+  for (const f of flights?.join() || flightsOf(parser.parseGrenades(file, [], false), first, last)) {
     let from = null;
     for (let i = throws.length - 1; i >= 0; i--) {
       const t = throws[i];
@@ -197,10 +197,12 @@ function startFlights(file, first, last) {
 }
 
 // parseWorker.js, mode 'flights': the helper's side.
+// parseGrenades(file, [], false): thrown projectiles only. The default also tracks every grenade held
+// in a hand, about 9x the rows, and took 14.8 s instead of 1.8 s on a 30-round match.
 function flightsHelper({ file, first, last, port, flag }) {
   const f = new Int32Array(flag);
   try {
-    port.postMessage(flightsOf(parser.parseGrenades(file), first, last));
+    port.postMessage(flightsOf(parser.parseGrenades(file, [], false), first, last));
     Atomics.store(f, 0, 1);
   } catch {
     Atomics.store(f, 0, 2);
@@ -226,7 +228,7 @@ function movementAround(file, throws) {
   if (!throws.length) return byKey;
   const want = new Set();
   for (const t of throws) for (let d = -4; d <= 0; d++) want.add(t.tick + d);
-  const props = ['X', 'Y', 'FIRE', 'RIGHTCLICK', 'FORWARD', 'BACK', 'LEFT', 'RIGHT', 'JUMP', 'is_walking', 'ducking', 'is_airborne'];
+  const props = ['X', 'Y', 'FIRE', 'RIGHTCLICK', 'FORWARD', 'BACK', 'LEFT', 'RIGHT', 'JUMP', 'is_walking', 'duck_amount', 'is_airborne'];
   for (const r of parser.parseTicks(file, props, [...want].sort((a, b) => a - b))) byKey.set(`${r.tick}|${r.steamid}`, r);
   return byKey;
 }
@@ -243,7 +245,7 @@ function addMovement(nades, byKey) {
     const speed = before && before.X != null ? Math.round(Math.hypot(now.X - before.X, now.Y - before.Y) / (4 / 64)) : null;
     Object.assign(n.throw, {
       left: held('FIRE'), right: held('RIGHTCLICK'), keys, jumpKey: held('JUMP'),
-      walk: !!now.is_walking, duck: !!now.ducking, air: !!now.is_airborne, speed,
+      walk: !!now.is_walking, duck: now.duck_amount > 0.5, air: !!now.is_airborne, speed,
     });
   }
 }

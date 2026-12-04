@@ -1,4 +1,4 @@
-/* global $, api, state, h, icon, ICONS, toast, card, barList, select, toggle, modal, closeModal, spinner, avatar, steamAvatar, ago, fmtNum, clamp, showView, pickSvg, PICK_ICONS */
+/* global $, api, state, h, icon, ICONS, toast, card, barList, select, toggle, modal, closeModal, spinner, avatar, steamAvatar, ago, fmtNum, clamp, showView, pickSvg, PICK_ICONS, ivForm */
 'use strict';
 // The Inventory page: what a player's CS2 items are worth, item by item. lib/inventory.js reads the Steam
 // inventory and a price list for every item; this page converts the dollars to your currency, adds them up,
@@ -125,6 +125,12 @@ function renderInventory() {
     h('div', { class: 'filters' },
       select(cur, currencies.map(c => [c, c, () => { let symbol = c; try { symbol = new Intl.NumberFormat(UI_LOCALE, { style: 'currency', currency: c }).formatToParts(0).find(p => p.type === 'currency')?.value || c; } catch {} return h('span', { class: 'muted' }, symbol); }]), v => { setInv({ currency: v }).then(() => renderInventory()); }, { seg: false, search: true, noun: 'currencies', right: true }),
       invShareSelect(d, setInv)),
+    isMe && d.storage && (!d.storage.signedIn || d.storage.mine)
+      ? h('button', { class: 'btn', disabled: su.busy || st.loading,
+        title: 'Closes Steam, then reads all storage containers and their contents again. Close CS2 first.',
+        onclick: () => d.storage.signedIn ? invReadStorage() : invSignInDialog() },
+        su.busy ? spinner(14) : icon(INV_BOX), su.busy ? 'Scanning containers…' : 'Re-scan containers')
+      : null,
     h('button', { class: 'btn', disabled: st.loading, title: 'Read the inventory from Steam again', onclick: () => loadInventory(true) },
       icon('<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" fill="none" stroke="currentColor" stroke-width="2"/>'), 'Refresh'));
 
@@ -659,6 +665,7 @@ function invItemModal(r) {
     r.marketable && r.hash ? invPriceGraph(r) : null,
     h('div', { class: 'actions' },
       r.marketable && r.hash ? h('button', { class: 'btn', onclick: () => api.openMarket(r.hash) }, 'Open on Steam Market') : null,
+      r.marketable && r.hash ? h('button', { class: 'btn', title: 'Add it to the Investments page with the price you paid', onclick: () => { closeModal(); ivForm(null, { name: r.hash, icon: r.icon, qty: r.count, priceUsd: r.price }); } }, 'Track as investment') : null,
       h('button', { class: 'btn primary', onclick: () => closeModal() }, 'Close')),
   ]);
 }

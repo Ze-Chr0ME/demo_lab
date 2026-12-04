@@ -9,6 +9,12 @@ const SPECIALS = {
   jumpshot: { label: 'Jumpshot', score: 15, test: k => k.inAir && !isKnife(k.weapon) },
   knife: { label: 'Knife kill', score: 25, test: k => isKnife(k.weapon) },
   zeus: { label: 'Zeus kill', score: 20, test: k => k.weapon === 'taser' },
+  // From the per-kill facts main.js adds (lib/killMoves.js markKills): a fast crosshair sweep onto the
+  // victim, a first aimed shot within 200 ms of them coming into view, and a bullet that hit where the
+  // crosshair wasn't (spread or a stray spray bullet, not recoil).
+  flick: { label: 'Flick', score: 20, test: k => k.flick },
+  fastReaction: { label: 'Fast reaction', score: 15, test: k => k.fastReaction },
+  lucky: { label: 'Lucky', score: 15, test: k => k.lucky },
   collateral: { label: 'Collateral', score: 25, test: null }, // handled separately (2+ kills, same tick)
 };
 
