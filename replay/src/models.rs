@@ -179,7 +179,7 @@ impl Assets{
                 _=>continue,
             };
             let kind=if group!="gun" || id=="c4"{2}else if file.contains("_pist_")||id=="taser"{1}else{0};
-            let load=||->Result<Item>{
+            let mut load=||->Result<Item>{
                 let first=Actions::load(a,&item_graph("viewmodel",group,id),&view.rig)?;
                 let mut third=if id=="c4"{Actions::default()}else{Actions::load(a,&item_graph("worldmodel",group,id),&world.rig).unwrap_or_default()};
                 let idle=match id{"ak47"=>"ak","hkp2000"=>"hkp","galilar"|"fiveseven"|"elite"|"cz75a"=>id,_ if group=="grenade" && id!="molotov"=>"grenade",_=>variant(id)};

@@ -203,6 +203,8 @@ fn main() -> eframe::Result {
     let mut file = None;
     let mut dir = None;
     let mut benchmark = false;
+    // --window-pos X,Y (or DUST_REPLAY_POS) places the window, e.g. on a second monitor.
+    let mut pos = std::env::var("DUST_REPLAY_POS").ok();
     let (mut tick, mut player) = (None, None);
     let mut args = std::env::args_os().skip(1);
     while let Some(a) = args.next() {
@@ -212,21 +214,29 @@ fn main() -> eframe::Result {
             tick = args.next().and_then(|v| v.to_str()?.parse::<f32>().ok())
         } else if a == "--player" {
             player = args.next().and_then(|v| v.to_str()?.parse::<u64>().ok())
+        } else if a == "--window-pos" {
+            pos = args.next().and_then(|v| v.into_string().ok())
         } else if a == "--benchmark" {
             benchmark = true
         } else {
             file = Some(PathBuf::from(a))
         }
     }
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_drag_and_drop(true)
+        .with_inner_size([1440., 900.])
+        .with_min_inner_size([940., 580.])
+        .with_active(!benchmark);
+    if let Some((x, y)) = pos.as_deref().and_then(|p| p.split_once(','))
+        && let (Ok(x), Ok(y)) = (x.trim().parse::<f32>(), y.trim().parse::<f32>())
+    {
+        viewport = viewport.with_position([x, y]);
+    }
     let opts = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         depth_buffer: 24,
         vsync: !benchmark,
-        viewport: egui::ViewportBuilder::default()
-            .with_drag_and_drop(true)
-            .with_inner_size([1440., 900.])
-            .with_min_inner_size([940., 580.])
-            .with_active(!benchmark),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(

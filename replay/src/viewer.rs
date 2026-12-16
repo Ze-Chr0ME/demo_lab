@@ -479,8 +479,16 @@ H   Cinema   ·   F11   Fullscreen";
                         eye,
                         dynamic,
                         draws,
-                        aspect: rect.aspect_ratio(),
+                        hands: Mat4::perspective_rh_gl(2. * ((68_f32.to_radians() * 0.5).tan() * 0.75).atan(), rect.aspect_ratio(), 0.5, 400.)
+                            * Mat4::look_to_rh(eye, forward, Vec3::Z)
+                            * Mat4::from_translation(eye)
+                            * Mat4::from_rotation_z(p.yaw.to_radians())
+                            * Mat4::from_rotation_y(p.pitch.to_radians()),
                         sync_gpu: self.bench.is_some(),
+                        capture: self.bench.as_ref().filter(|s| s.len() % 90 == 60).and_then(|s| {
+                            let dir = std::env::var_os("DUST_CAPTURE")?;
+                            Some(std::path::Path::new(&dir).join(format!("frame{}.rgba", s.len())))
+                        }),
                     },
                 );
                 let paint = ui.painter();

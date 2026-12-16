@@ -1,4 +1,5 @@
 use crate::world::{Batch, SIDE, Vertex, World};
+use crate::models::{Draw, Library, SkinVertex};
 use anyhow::{Result, ensure};
 use eframe::{
     egui, egui_glow,
@@ -77,7 +78,68 @@ void main(){
     finalColor=vec4(mix(rgb,vec3(0.91,0.87,0.80),haze),1.);
 }"#;
 
+const SKIN_VERT: &str = r#"#version 330 core
+layout(location=0) in vec3 position;
+layout(location=1) in vec2 uv;
+layout(location=2) in vec3 normal;
+layout(location=3) in float layer;
+layout(location=4) in uvec4 joints;
+layout(location=5) in vec4 weights;
+uniform mat4 vp;
+uniform mat4 bones[128];
+out vec3 texcoord;
+out vec3 n;
+void main(){
+    mat4 skin=bones[joints.x]*weights.x+bones[joints.y]*weights.y+bones[joints.z]*weights.z+bones[joints.w]*weights.w;
+    gl_Position=vp*(skin*vec4(position,1));
+    n=normalize(mat3(skin)*normal);
+    texcoord=vec3(uv,layer);
+}"#;
+const SKIN_FRAG: &str = r#"#version 330 core
+in vec3 texcoord;
+in vec3 n;
+uniform sampler2DArray tiles;
+uniform vec3 sun;
+out vec4 finalColor;
+void main(){
+    bool cutout=texcoord.z<0.;
+    vec4 surface=texture(tiles,vec3(texcoord.xy,cutout?-1.-texcoord.z:texcoord.z));
+    if(cutout && surface.a<0.44) discard;
+    vec3 nn=normalize(n);
+    float sky=0.5+0.5*nn.z;
+    vec3 light=mix(vec3(0.30,0.28,0.26),vec3(0.52,0.58,0.66),sky)+vec3(0.94,0.84,0.71)*max(dot(nn,sun),0.)*0.9;
+    vec3 rgb=surface.rgb*sqrt(light);
+    float haze=smoothstep(500.,4700.,1./gl_FragCoord.w)*0.43;
+    finalColor=vec4(mix(rgb,vec3(0.91,0.87,0.80),haze),1.);
+}"#;
+
+fn link(g: &gl::Context, vert: &str, frag: &str) -> Result<gl::Program> {
+    unsafe {
+        let program = g.create_program().map_err(anyhow::Error::msg)?;
+        for (kind, src) in [(gl::VERTEX_SHADER, vert), (gl::FRAGMENT_SHADER, frag)] {
+            let s = g.create_shader(kind).map_err(anyhow::Error::msg)?;
+            g.shader_source(s, src);
+            g.compile_shader(s);
+            ensure!(g.get_shader_compile_status(s), "{}", g.get_shader_info_log(s));
+            g.attach_shader(program, s);
+            g.delete_shader(s);
+        }
+        g.link_program(program);
+        ensure!(g.get_program_link_status(program), "{}", g.get_program_info_log(program));
+        Ok(program)
+    }
+}
+
+struct Skin {
+    program: gl::Program,
+    vp: gl::UniformLocation,
+    bones: gl::UniformLocation,
+    vao: gl::VertexArray,
+}
+
 pub struct Renderer {
+    skin: Skin,
+    pub models: Library,
     program: gl::Program,
     matrix: gl::UniformLocation,
     map: gl::VertexArray,
@@ -91,6 +153,11 @@ pub struct View {
     pub vp: Mat4,
     pub eye: Vec3,
     pub dynamic: Vec<Vertex>,
+    pub draws: Vec<Draw>,
+    /// Projection for first-person arms and weapon, already including the camera.
+    pub hands: Mat4,
+    /// Debug: write this frame's pixels (u32 w, u32 h, RGBA rows bottom-up) to the path.
+    pub capture: Option<std::path::PathBuf>,
 }
 
 fn planes(m: Mat4) -> [Vec4; 6] {
@@ -115,25 +182,7 @@ impl Renderer {
                 world.colors.len() <= g.get_parameter_i32(gl::MAX_ARRAY_TEXTURE_LAYERS) as usize,
                 "Insufficient GPU texture layers"
             );
-            let program = g.create_program().map_err(anyhow::Error::msg)?;
-            for (kind, src) in [(gl::VERTEX_SHADER, VERT), (gl::FRAGMENT_SHADER, FRAG)] {
-                let s = g.create_shader(kind).map_err(anyhow::Error::msg)?;
-                g.shader_source(s, src);
-                g.compile_shader(s);
-                ensure!(
-                    g.get_shader_compile_status(s),
-                    "{}",
-                    g.get_shader_info_log(s)
-                );
-                g.attach_shader(program, s);
-                g.delete_shader(s);
-            }
-            g.link_program(program);
-            ensure!(
-                g.get_program_link_status(program),
-                "{}",
-                g.get_program_info_log(program)
-            );
+            let program = link(g, VERT, FRAG)?;
             g.use_program(Some(program));
             let matrix = g.get_uniform_location(program, "vp").unwrap();
             let array = || -> Result<_> {
@@ -250,6 +299,41 @@ impl Renderer {
                     &data.data,
                 );
             }
+            let skin = {
+                let program = link(g, SKIN_VERT, SKIN_FRAG)?;
+                g.use_program(Some(program));
+                g.uniform_1_i32(g.get_uniform_location(program, "tiles").as_ref(), 0);
+                let sun = Vec3::new(-0.42, -0.38, 0.82).normalize();
+                g.uniform_3_f32(g.get_uniform_location(program, "sun").as_ref(), sun.x, sun.y, sun.z);
+                let vao = g.create_vertex_array().map_err(anyhow::Error::msg)?;
+                g.bind_vertex_array(Some(vao));
+                let buf = g.create_buffer().map_err(anyhow::Error::msg)?;
+                g.bind_buffer(gl::ARRAY_BUFFER, Some(buf));
+                let b = &world.models.buffers;
+                g.buffer_data_u8_slice(gl::ARRAY_BUFFER, bytemuck::cast_slice(&b.vertices), gl::STATIC_DRAW);
+                let stride = size_of::<SkinVertex>() as i32;
+                for (i, n, ty, offset) in [
+                    (0, 3, gl::FLOAT, 0),
+                    (1, 2, gl::FLOAT, 12),
+                    (2, 3, gl::FLOAT, 20),
+                    (3, 1, gl::FLOAT, 32),
+                    (5, 4, gl::UNSIGNED_BYTE, 44),
+                ] {
+                    g.enable_vertex_attrib_array(i);
+                    g.vertex_attrib_pointer_f32(i, n, ty, ty != gl::FLOAT, stride, offset);
+                }
+                g.enable_vertex_attrib_array(4);
+                g.vertex_attrib_pointer_i32(4, 4, gl::UNSIGNED_SHORT, stride, 36);
+                g.bind_buffer(gl::ELEMENT_ARRAY_BUFFER, Some(g.create_buffer().map_err(anyhow::Error::msg)?));
+                g.buffer_data_u8_slice(gl::ELEMENT_ARRAY_BUFFER, bytemuck::cast_slice(&b.indices), gl::STATIC_DRAW);
+                g.bind_vertex_array(None);
+                Skin {
+                    vp: g.get_uniform_location(program, "vp").unwrap(),
+                    bones: g.get_uniform_location(program, "bones[0]").or_else(|| g.get_uniform_location(program, "bones")).unwrap(),
+                    program,
+                    vao,
+                }
+            };
             g.active_texture(gl::TEXTURE0);
             g.use_program(None);
             let err = g.get_error();
@@ -258,6 +342,8 @@ impl Renderer {
                 "Map upload failed ({err:#x}). OpenGL 4.2 with BPTC texture compression is required."
             );
             Ok(Arc::new(Self {
+                skin,
+                models: world.models.library,
                 program,
                 matrix,
                 map,
@@ -323,6 +409,35 @@ impl Renderer {
                 gl::STREAM_DRAW,
             );
             g.draw_arrays(gl::TRIANGLES, 0, v.dynamic.len() as i32);
+            if !v.draws.is_empty() {
+                g.use_program(Some(self.skin.program));
+                g.bind_vertex_array(Some(self.skin.vao));
+                g.enable(gl::CULL_FACE);
+                for pass in [false, true] {
+                    if pass {
+                        // Arms and weapon never clip into walls: own depth range.
+                        g.clear(gl::DEPTH_BUFFER_BIT);
+                    }
+                    let vp = if pass { v.hands } else { v.vp };
+                    g.uniform_matrix_4_f32_slice(Some(&self.skin.vp), false, &vp.to_cols_array());
+                    for d in v.draws.iter().filter(|d| d.view == pass) {
+                        g.uniform_matrix_4_f32_slice(Some(&self.skin.bones), false, bytemuck::cast_slice(&d.matrices));
+                        g.draw_elements(gl::TRIANGLES, d.count, gl::UNSIGNED_INT, d.first * 4);
+                    }
+                }
+                g.disable(gl::CULL_FACE);
+            }
+            if let Some(path) = &v.capture {
+                let mut vp = [0i32; 4];
+                g.get_parameter_i32_slice(gl::VIEWPORT, &mut vp);
+                let mut px = vec![0u8; (vp[2] * vp[3] * 4) as usize];
+                g.read_pixels(vp[0], vp[1], vp[2], vp[3], gl::RGBA, gl::UNSIGNED_BYTE, gl::PixelPackData::Slice(&mut px));
+                let mut out = Vec::with_capacity(px.len() + 8);
+                out.extend((vp[2] as u32).to_le_bytes());
+                out.extend((vp[3] as u32).to_le_bytes());
+                out.extend(px);
+                let _ = std::fs::write(path, out);
+            }
             if v.sync_gpu {
                 // Benchmark only. Don't let queued frames inflate throughput.
                 g.finish();
