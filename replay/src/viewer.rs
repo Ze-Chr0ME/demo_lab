@@ -1045,6 +1045,29 @@ mod tests {
         assert!(obscured(199.));
     }
     #[test]
+    fn smoke_channels_follow_recorded_impacts_and_refill_on_seek() {
+        let mut d = fixture().d;
+        d.effects.push(crate::demo::Effect {
+            start: 100, end: 600, pos: [0.; 3], smoke: true,
+        });
+        d.items.push("ak47".into());
+        let shooter = &mut d.tracks[0].poses[0];
+        shooter.tick = 250;
+        shooter.xyz = [-300., 0., 0.];
+        shooter.item = 1;
+        d.shots.push((250, 1));
+        d.impacts = vec![(250, [100., 12., 64.]), (250, [100., 500., 64.])];
+        let clouds = crate::smoke::prepare(&d, &Default::default());
+        let channels = |tick| crate::smoke::frame(&d, &clouds, tick).remove(0).tunnels;
+        assert!(channels(249.).is_empty());
+        let hit = channels(250.);
+        assert_eq!(hit.len(), 1);
+        assert_eq!(&hit[0][1][..3], &[400., 12., 0.]);
+        assert!(channels(265.)[0][0][3] < hit[0][0][3]);
+        assert!(channels(275.).is_empty());
+        assert_eq!(channels(250.), hit);
+    }
+    #[test]
     fn interrupted_defuse_restarts_audio_and_stops_beeps_on_completion() {
         let mut d = fixture().d;
         d.rounds[0].end = 990;
