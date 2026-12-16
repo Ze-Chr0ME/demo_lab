@@ -764,12 +764,10 @@ impl Viewer {
     fn kill_feed(&self, l: &L, info: Option<&hudinfo::Info>) {
         let d = &self.d;
         let r = &d.rounds[d.round_at(self.t)];
-        let right = l.r.width() / l.k - 8.;
+        let right = l.r.width() / l.k - 18.;
         let mut y = 61.5;
-        let me = (self.free.is_none()).then(|| d.tracks.get(self.player).map(|t| t.id)).flatten();
         for k in d.kills.iter().filter(|k| k.tick >= r.start && k.tick as f32 <= self.t) {
-            let local = me == Some(k.killer) || me == Some(k.victim);
-            let life = if local { 7.5 } else { 5. };
+            let life = 5.;
             let age = (self.t - k.tick as f32) / d.hz;
             if age > life + 1. {
                 continue;
@@ -789,18 +787,19 @@ impl Viewer {
                     let t = format!("[{tag}]");
                     // Clan tags read lighter and narrower than names.
                     let w = l.width(Face::Light, cap, &t);
-                    v.push((w + 3., Box::new(move |x, y| { l.text_shadow(Face::Light, cap, &t, x, y, Align2::LEFT_CENTER, col(id), 0.8 * fade); })));
+                    // Rasterized text boxes carry ~4 px of padding; parts butt together.
+                    v.push((w - 1., Box::new(move |x, y| { l.text_shadow(Face::Light, cap, &t, x, y, Align2::LEFT_CENTER, col(id), 0.8 * fade); })));
                 }
                 let n = d.name(id).to_owned();
                 let w = l.width(face, cap, &n);
-                v.push((w, Box::new(move |x, y| { l.text_shadow(face, cap, &n, x, y, Align2::LEFT_CENTER, col(id), 0.8 * fade); })));
+                v.push((w - 3., Box::new(move |x, y| { l.text_shadow(face, cap, &n, x, y, Align2::LEFT_CENTER, col(id), 0.8 * fade); })));
                 v
             };
             if k.killer != 0 && k.killer != k.victim {
                 parts.extend(name_part(k.killer));
                 if k.assister != 0 && k.assister != k.killer {
                     let plus = "+".to_owned();
-                    parts.push((l.width(face, cap, "+") + 4., Box::new(move |x, y| { l.text_shadow(face, cap, &plus, x + 2., y, Align2::LEFT_CENTER, alpha(Color::WHITE, fade), 0.8 * fade); })));
+                    parts.push((l.width(face, cap, "+") + 6., Box::new(move |x, y| { l.text_shadow(face, cap, &plus, x + 2., y, Align2::LEFT_CENTER, alpha(Color::WHITE, fade), 0.8 * fade); })));
                     parts.extend(name_part(k.assister));
                 }
             }
@@ -826,24 +825,15 @@ impl Viewer {
             let h = 24.5;
             let row = l.rect(right - width, y, right, y + h);
             let rounding = 2.5 * l.k;
-            let killer_local = me == Some(k.killer);
-            let bg = if killer_local {
-                Color::from_black_alpha(231)
-            } else {
-                // DeathNotice_Victim (#630606d2) only marks the local player, never the
-                // spectated one: CS2 demos draw the spectated player's death on the normal backdrop.
-                Color::from_black_alpha(160)
-            };
-            l.ui.painter().rect_filled(row, rounding, alpha(bg, fade));
-            if killer_local {
-                l.ui.painter().rect_stroke(row.shrink(1. * l.k), rounding, Stroke::new(2. * l.k, alpha(Color::from_rgb(225, 0, 0), fade)));
-            }
+            // DeathNotice_Killer / _Victim (red border, red backdrop, 1.5x lifetime) only mark
+            // the local player; in demos every notice uses the plain backdrop (CS2 frames).
+            l.ui.painter().rect_filled(row, rounding, alpha(Color::from_black_alpha(160), fade));
             let mut x = right - width + 8.;
             for (w, draw) in &parts {
                 draw(x, y + h / 2. + 0.5);
                 x += w;
             }
-            y += h + 2.5;
+            y += h + 3.;
         }
     }
 
