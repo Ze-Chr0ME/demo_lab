@@ -1,4 +1,5 @@
 mod actors;
+mod smoke;
 mod impacts;
 mod anim;
 mod models;

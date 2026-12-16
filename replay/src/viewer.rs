@@ -49,6 +49,7 @@ pub struct Viewer {
     textures: hud::Textures,
     scores: stats::History,
     impacts: Vec<crate::impacts::Impact>,
+    clouds: Vec<crate::smoke::Cloud>,
     shots: Option<Shots>,
 }
 /// DUST_SHOTS=<dir> with DUST_SHOT_TICKS=a,b,c: paused screenshots at fixed ticks, then exit.
@@ -128,6 +129,7 @@ impl Viewer {
         }
         Self {
             impacts: vec![],
+            clouds: vec![],
             hud_ready: false,
             textures: hud::Textures::default(),
             scores: stats::History::new(&d),
@@ -152,6 +154,7 @@ impl Viewer {
         }
     }
     pub fn prepare_scene(&mut self, renderer: &Renderer) {
+        self.clouds = crate::smoke::prepare(&self.d, &renderer.surfaces);
         self.impacts = crate::impacts::collect(&self.d,&renderer.surfaces);
         self.cues = crate::sound::cues(&self.d, &renderer.surfaces);
         renderer.models.animation_cues(&self.d, &mut self.cues);
@@ -746,8 +749,7 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                 let camera = Mat4::from_rotation_z(roll.to_radians()) * Mat4::look_to_rh(eye, forward, Vec3::Z);
                 let vp = Mat4::perspective_rh_gl(vfov, rect.aspect_ratio(), 1.5, 11000.) * camera;
                 let mut dynamic = Vec::with_capacity(3);
-                let smokes = actors::smokes(&self.d,self.t);
-                let smoked = smokes.iter().any(|m| m.contains(eye));
+                let smokes = crate::smoke::frame(&self.d, &self.clouds, self.t);
                 let draws=renderer.models.draws(&self.d,self.t,&poses,self.free.is_none().then_some(self.player),eye);
                 // Fill only untouched depth pixels with a horizon gradient.
                 let slope = (vfov * 0.5).tan() * forward.truncate().length();
@@ -788,9 +790,6 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                     },
                 );
                 let paint = ui.painter();
-                if smoked {
-                    paint.rect_filled(rect, 0., Color::from_rgb(163, 161, 157));
-                }
                 let m = rect.center();
                 if self.free.is_none() {
                     let alpha = self
@@ -1012,7 +1011,13 @@ mod tests {
         let center = Vec3::Z * 78.;
         d.flights.push((200, center.into(), 2, 1));
         d.detonations.push((250, center.into(), 2));
-        let obscured = |tick| actors::smokes(&d,tick)[0].contains(center);
+        let clouds = crate::smoke::prepare(&d, &Default::default());
+        let obscured = |tick| {
+            let volumes = crate::smoke::frame(&d, &clouds, tick);
+            volumes[0].holes.iter().all(|h| center.distance(Vec3::from_slice(h)) >= h[3])
+        };
+        assert!(crate::smoke::frame(&d, &clouds, 132.).is_empty());
+        assert!(crate::smoke::frame(&d, &clouds, 600.).is_empty());
         assert!(obscured(199.));
         assert!(!obscured(201.));
         assert!(obscured(230.));

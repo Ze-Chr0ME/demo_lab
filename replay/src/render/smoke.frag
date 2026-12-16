@@ -1,0 +1,110 @@
+﻿#version 330 core
+in vec3 world;
+uniform vec3 eye,center,sun;
+uniform mat4 vp,static_light;
+uniform sampler2DShadow statics;
+uniform sampler2D scene;
+uniform ivec2 viewport;
+uniform sampler3D arrival,billows;
+uniform vec4 params;    // age, wavefront distance, remaining opacity, phase
+uniform vec4 lighting;  // ambient, direct, interior darkening, density
+uniform vec4 scales;    // low/high frequency, low/high strength
+uniform vec4 motion;    // speed, boil, ray step, noise strength
+uniform float team;
+uniform int hole_count,shot_count;
+uniform vec4 holes[4],tunnels[8];
+out vec4 finalColor;
+
+float rangeAt(vec3 p) {
+    vec3 uv=(p-vec3(0,0,4))/(vec3(textureSize(arrival,0))*16.)+0.5;
+    return textureLod(arrival,uv,0.).r*255.;
+}
+
+float gaps(vec3 p,float n) {
+    float density=1.;
+    for(int j=0;j<hole_count;j++){
+        float r=holes[j].w;
+        float edge=distance(p,holes[j].xyz)+min(r*0.35,28.)*n;
+        density*=smoothstep(r*0.78,r,edge);
+    }
+    for(int j=0;j<shot_count;j++){
+        vec4 a=tunnels[2*j], b=tunnels[2*j+1];
+        vec3 q=p-a.xyz;
+        q-=b.xyz*clamp(dot(q,b.xyz)*b.w,0.,1.);
+        density*=smoothstep(a.w*0.44,a.w,length(q)+n*1.6);
+    }
+    return density;
+}
+
+void main(){
+    vec3 rd=normalize(world-eye), ro=eye-center;
+    // Convert the sampled GL depth to distance along this ray. The 3D
+    // camera uses a 1.5 .. 11000 perspective projection.
+    float depth=texelFetch(scene,ivec2(gl_FragCoord.xy)-viewport,0).x;
+    float end=1.5/((1.-depth*(1.-1.5/11000.))*(vp*vec4(rd,0.)).w);
+    float age=params.x, spread=params.y, fade=params.z;
+    float radius=min(spread+34.,248.);
+    vec3 extent=vec3(radius,radius,min(radius,168.));
+    vec3 a=(-extent-ro)/rd, b=(extent-ro)/rd;
+    vec3 near=min(a,b), far=max(a,b);
+    float start=max(0.,max(max(near.x,near.y),near.z));
+    float stop=min(end,min(min(far.x,far.y),far.z));
+    // Project the cloud onto the opaque surface, including sloping streets.
+    float shadow=0.;
+    vec3 ground=ro+rd*end;
+    if(ground.z<60. && ground.z>-168. && dot(ground.xy,ground.xy)<122500.) {
+        vec3 q=ground+sun*max(0.,-ground.z/sun.z);
+        float cover=rangeAt(q);
+        shadow=(1.-smoothstep(spread-25.,spread+12.,cover))*fade*min(spread/65.,1.)*.43;
+        shadow*=gaps(center+q,0.);
+    }
+    if(stop<=start && shadow==0.) discard;
+    vec3 acc=vec3(0);
+    float T=1.;
+    float stepLen=motion.z;
+    float jitter=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
+    float t=start+stepLen*jitter;
+    vec3 phase=vec3(params.w,params.w*.71,-age*motion.x*.012);
+    float growth=clamp(spread/180.,0.,1.);
+    float tint=(1.-team)*(1.-smoothstep(8.,16.,age));
+    for(int i=0;i<122 && t<stop && T>.012;i++){
+        vec3 p=ro+rd*t;
+        float range=rangeAt(p);
+        float edge=spread-range;
+        if(edge < -28.) { t+=stepLen*2.; continue; }
+        // Two moving bands from the game's Worley-Perlin volume. Its channels
+        // contain different spatial frequencies and have different means.
+        vec3 uv=(p+vec3(0,0,48.))/(512.*max(.45,growth));
+        vec4 low=textureLod(billows,uv*scales.x+phase,0.);
+        vec4 high=textureLod(billows,uv*scales.y+phase.yzx*motion.y,0.);
+        float coarse=(low.g-.147)*24.+(low.b-.42)*8.;
+        float fine=(high.a-.075)*6.+(high.r-.074)*3.;
+        float n=(scales.z*coarse+scales.w*fine)*motion.w;
+        float shape=edge+clamp(n*38.,-28.,28.)-55.*(1.-fade);
+        float z=p.z+48.;
+        float d=smoothstep(-12.,24.,shape)*smoothstep(-2.,20.,spread-z);
+        d*=mix(.45,1.3,clamp(.52+n,0.,1.))*fade*fade;
+        d*=gaps(p+center,n);
+        if(d>0.001){
+            float k=exp2(-lighting.w*.225*d*stepLen);
+            // Probe the light path through neighbouring billows and use
+            // Dust II's sun depth for occlusion by buildings.
+            float highZ=clamp(z/146.,0.,1.);
+            float v=rangeAt(p+sun*36.);
+            float sunlit=smoothstep(-52.,18.,v-spread+18.*n);
+            vec3 coord=(static_light*vec4(p+center,1.)).xyz*.5+.5;
+            sunlit*=textureLod(statics,vec3(coord.xy,coord.z-.0006),0.);
+            float sky=lighting.x*(.85+.36*highZ+.064*n);
+            sky*=1.-lighting.z*.48*smoothstep(38.,138.,edge);
+            vec3 indirect=mix(vec3(.94,.85,.82),vec3(.94,.98,1.04),highZ);
+            vec3 direct=vec3(1.,.88,.75);
+            vec3 color=sky*indirect+lighting.y*direct*sunlit*(.84+.16*n);
+            color*=mix(vec3(1.),vec3(1.075,.975,.815),tint);
+            acc+=T*(1.-k)*color;
+            T*=k;
+        }
+        t+=stepLen;
+    }
+    float haze=smoothstep(500.,4700.,start)*.43;
+    finalColor=vec4(mix(acc,vec3(.91,.87,.80)*(1.-T),haze),1.-T*(1.-shadow));
+}
