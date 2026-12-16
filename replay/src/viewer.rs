@@ -42,7 +42,7 @@ pub struct Viewer {
     bench: Option<Vec<f32>>,
     cues: Vec<crate::sound::Cue>,
     hud_ready: bool,
-    radar: Option<egui::TextureHandle>,
+    textures: hud::Textures,
     bursts: Vec<(i32, Vec3, u8)>,
 }
 impl Viewer {
@@ -57,7 +57,7 @@ impl Viewer {
         Self {
             bursts: actors::bursts(&d),
             hud_ready: false,
-            radar: None,
+            textures: hud::Textures::default(),
             cues,
             d,
             t,
@@ -419,7 +419,7 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
         });
     }
     pub fn ui(&mut self, ctx: &egui::Context, renderer: &Arc<Renderer>) -> bool {
-        hud::setup(ctx, &mut self.hud_ready, &mut self.radar);
+        hud::setup(ctx, &mut self.hud_ready, &mut self.textures);
         // Debug: DUST_CAPTURE_UI=<dir> saves whole-window screenshots (HUD included) in benchmark mode.
         if let (Some(dir), Some(n)) = (std::env::var_os("DUST_CAPTURE_UI"), self.bench.as_ref().map(Vec::len)) {
             if n % 90 == 60 {

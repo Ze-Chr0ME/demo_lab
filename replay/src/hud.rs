@@ -1,4 +1,4 @@
-//! CS2-style spectator HUD drawn with egui: score bar with alive pips and round timer,
+//! CS2-style spectator HUD drawn with egui: score bar with avatars and round timer,
 //! health/armor, money, ammo and the weapon column, the kill feed with the game's own
 //! weapon and modifier icons, the spectated-player plate, and the Tab scoreboard.
 //! Icons are the installed Panorama SVGs (`panorama/images/...vsvg_c`), read once on a
@@ -28,6 +28,24 @@ struct Assets {
     icons: HashMap<String, Arc<[u8]>>,
     font: Option<Vec<u8>>,
     radar: Option<(usize, usize, Vec<u8>)>,
+    portraits: Vec<egui::ColorImage>,
+}
+
+#[derive(Default)]
+pub(super) struct Textures {
+    radar: Option<egui::TextureHandle>,
+    portraits: Vec<egui::TextureHandle>,
+}
+
+impl Textures {
+    fn portrait(&self, ui: &Ui, slot: usize, rect: Rect, tint: Color) {
+        if self.portraits.is_empty() {
+            text(ui, rect.center(), Align2::CENTER_CENTER, (slot + 1) % 10, rect.height() * 0.6, tint);
+            return;
+        }
+        let image = &self.portraits[slot % self.portraits.len()];
+        ui.painter().image(image.id(), rect, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), tint);
+    }
 }
 /// Dust II overview transform (resource/overviews/de_dust2.txt): upper-left corner and units per pixel.
 const RADAR_POS: (f32, f32, f32) = (-2476., 3239., 4.4);
@@ -40,7 +58,18 @@ pub fn init(dir: PathBuf) {
     std::thread::spawn(move || {
         let src = DirSource::new(&dir);
         let mut icons = HashMap::new();
+        let mut portraits = Vec::new();
+        let mut radar = None;
         if let Ok(pak) = Vpk::open(&src, "pak01_dir.vpk") {
+            let image = |path: &str| crate::world::rgba(&pak.read_file(&src, path).ok()?).ok();
+            radar = image("panorama/images/overheadmaps/de_dust2_radar_psd.vtex_c");
+            // CS2's offline replacement portraits keep identities consistent
+            // across the HUD and scoreboard without contacting Steam.
+            for n in 1..=15 {
+                if let Some((w, h, px)) = image(&format!("panorama/images/avatars/avatar_sub_{n:02}_psd.vtex_c")) {
+                    portraits.push(egui::ColorImage::from_rgba_unmultiplied([w, h], &px));
+                }
+            }
             for e in pak.entries() {
                 let path = e.path();
                 let Some(rest) = path.strip_prefix("panorama/images/") else { continue };
@@ -55,12 +84,8 @@ pub fn init(dir: PathBuf) {
             }
         }
         let font = std::fs::read(dir.join("panorama/fonts/notosans-bold.ttf")).ok();
-        let radar = Vpk::open(&src, "pak01_dir.vpk")
-            .ok()
-            .and_then(|pak| pak.read_file(&src, "panorama/images/overheadmaps/de_dust2_radar_psd.vtex_c").ok())
-            .and_then(|b| crate::world::rgba(&b).map_err(|e| eprintln!("Radar: {e:#}")).ok());
-        eprintln!("HUD: {} icons", icons.len());
-        let _ = ASSETS.set(Assets { icons, font, radar });
+        eprintln!("HUD: {} icons, {} portraits", icons.len(), portraits.len());
+        let _ = ASSETS.set(Assets { icons, font, radar, portraits });
     });
 }
 fn find(h: &[u8], n: &[u8]) -> Option<usize> {
@@ -71,7 +96,7 @@ fn rfind(h: &[u8], n: &[u8]) -> Option<usize> {
 }
 
 /// Installs the SVG loader and HUD font once the assets have arrived.
-pub fn setup(ctx: &egui::Context, done: &mut bool, radar: &mut Option<egui::TextureHandle>) {
+pub(super) fn setup(ctx: &egui::Context, done: &mut bool, textures: &mut Textures) {
     use std::sync::atomic::Ordering::Relaxed;
     if *done {
         let _ = FONT.compare_exchange(1, 2, Relaxed, Relaxed);
@@ -81,8 +106,11 @@ pub fn setup(ctx: &egui::Context, done: &mut bool, radar: &mut Option<egui::Text
     *done = true;
     if let Some((w, h, px)) = &a.radar {
         let img = egui::ColorImage::from_rgba_unmultiplied([*w, *h], px);
-        *radar = Some(ctx.load_texture("radar", img, egui::TextureOptions::LINEAR));
+        textures.radar = Some(ctx.load_texture("radar", img, egui::TextureOptions::LINEAR));
     }
+    textures.portraits = a.portraits.iter().enumerate().map(|(i, image)| {
+        ctx.load_texture(format!("avatar-{i}"), image.clone(), egui::TextureOptions::LINEAR)
+    }).collect();
     egui_extras::install_image_loaders(ctx);
     if let Some(font) = &a.font {
         let mut fonts = egui::FontDefinitions::default();
@@ -209,7 +237,7 @@ impl Viewer {
         let r = &d.rounds[ri];
         let s = (rect.height() / 1080.).clamp(0.6, 1.6);
 
-        // ---- Score bar: CT score | alive pips | timer | alive pips | T score
+        // Keep stable player slots as health changes and players die.
         let top = rect.center_top() + vec2(0., 8. * s);
         let (ct_score, t_score) = score(d, self.t);
         let last_action = d
@@ -240,21 +268,27 @@ impl Viewer {
             let box_ = Rect::from_center_size(mid.center() + vec2(x * 79. * s, 0.), vec2(68. * s, 44. * s));
             paint.rect_filled(box_, 2., col.gamma_multiply(0.85));
             text(ui, box_.center(), Align2::CENTER_CENTER, if ct { ct_score } else { t_score }, 28. * s, Color::WHITE);
-            // Five player pips, alive first.
-            let mut team: Vec<_> = poses.iter().flatten().filter(|q| q.ct == ct).collect();
-            team.sort_by_key(|q| std::cmp::Reverse(q.hp));
-            for i in 0..5 {
-                let c = box_.center() + vec2(x * (60. + i as f32 * 34.) * s, 0.);
-                let pip = Rect::from_center_size(c, vec2(30. * s, 40. * s));
-                let alive = team.get(i).filter(|q| q.hp > 0);
-                paint.rect_filled(pip, 2., if alive.is_some() { PANEL } else { Color::from_black_alpha(90) });
-                if let Some(q) = alive {
-                    let h = (pip.height() - 4.) * q.hp as f32 / 100.;
-                    let bar = Rect::from_min_max(pos2(pip.left() + 2., pip.bottom() - 2. - h), pos2(pip.left() + 5. * s, pip.bottom() - 2.));
-                    paint.rect_filled(bar, 0., if q.hp <= 20 { LOW } else { col });
-                    paint_icon(ui, item_icon(&d.items[q.item as usize]), pip.center() + vec2(2. * s, 0.), Align2::CENTER_CENTER, 12. * s, Color::from_white_alpha(220));
-                } else if team.get(i).is_some() {
-                    paint.line_segment([pip.left_top() + vec2(8., 10.) * s, pip.right_bottom() - vec2(8., 10.) * s], Stroke::new(2. * s, Color::from_white_alpha(60)));
+            let team = poses.iter().enumerate().filter_map(|(slot, q)| {
+                q.filter(|p| p.ct == ct).map(|p| (slot, p))
+            });
+            for (i, (slot, q)) in team.take(5).enumerate() {
+                let c = box_.center() + vec2(x * (59. + i as f32 * 43.) * s, 0.);
+                let card = Rect::from_center_size(c, vec2(40., 44.) * s);
+                paint.rect_filled(card, 1., PANEL);
+                let face = Rect::from_min_size(card.min + vec2(2., 2.) * s, vec2(36., 36.) * s);
+                let alive = q.hp > 0;
+                self.textures.portrait(ui, slot, face, if alive { Color::WHITE } else { Color::from_gray(60) });
+                if alive {
+                    let bar = Rect::from_min_size(card.left_bottom() + vec2(2., -5.) * s,
+                        vec2(36. * q.hp as f32 / 100., 4.) * s);
+                    paint.rect_filled(bar, 0., if q.hp <= 20 { LOW } else if ct { CT_TEXT } else { T_TEXT });
+                    if self.free.is_none() && slot == self.player {
+                        paint.rect_stroke(card, 1., (1.5 * s, Color::WHITE));
+                    }
+                } else {
+                    for (a, b) in [(face.left_top(), face.right_bottom()), (face.right_top(), face.left_bottom())] {
+                        paint.line_segment([a, b], Stroke::new(2. * s, Color::from_white_alpha(150)));
+                    }
                 }
             }
         }
@@ -357,7 +391,7 @@ impl Viewer {
         // ---- Radar, top left: whole map, team dots with facing, the bomb, smokes and fires.
         let side = 270. * s;
         let radar = Rect::from_min_size(rect.left_top() + vec2(14., 14.) * s, vec2(side, side));
-        if let Some(tex) = &self.radar {
+        if let Some(tex) = &self.textures.radar {
             paint.rect_filled(radar, 3., Color::from_black_alpha(140));
             paint.image(tex.id(), radar, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color::from_white_alpha(225));
             let (ox, oy, scale) = RADAR_POS;
@@ -407,6 +441,7 @@ impl Viewer {
         let plate = Rect::from_center_size(rect.center_bottom() - vec2(0., 34. * s), vec2(330. * s, 40. * s));
         paint.rect_filled(plate, 2., PANEL);
         paint.rect_filled(Rect::from_min_size(plate.left_top(), vec2(6. * s, plate.height())), 0., teamc);
+        self.textures.portrait(ui, self.player, Rect::from_center_size(plate.left_center() + vec2(26., 0.) * s, vec2(32., 32.) * s), Color::WHITE);
         text(ui, plate.center(), Align2::CENTER_CENTER, name, 20. * s, Color::WHITE);
         if p.kit {
             paint_icon(ui, icon("defuser"), plate.right_center() - vec2(10. * s, 0.), Align2::RIGHT_CENTER, 20. * s, CT_TEXT);
@@ -497,7 +532,10 @@ impl Viewer {
                 paint.rect_filled(row, 2., if me { col.gamma_multiply(0.35) } else { Color::from_white_alpha(8) });
                 let dim = if q.hp == 0 { Color::from_white_alpha(90) } else { Color::WHITE };
                 let c = row.center().y;
-                text(ui, pos2(cols[0], c), Align2::LEFT_CENTER, &t.name, 16. * s, if q.hp == 0 { dim } else { txt });
+                let slot = d.tracks.partition_point(|tr| tr.id < t.id);
+                let face = Rect::from_center_size(pos2(cols[0] + 12. * s, c), vec2(24., 24.) * s);
+                self.textures.portrait(ui, slot, face, dim);
+                text(ui, pos2(cols[0] + 34. * s, c), Align2::LEFT_CENTER, &t.name, 16. * s, if q.hp == 0 { dim } else { txt });
                 text(ui, pos2(cols[1], c), Align2::LEFT_CENTER, format!("${}", q.money), 15. * s, MONEY);
                 text(ui, pos2(cols[2], c), Align2::LEFT_CENTER, k, 16. * s, dim);
                 text(ui, pos2(cols[3], c), Align2::LEFT_CENTER, a, 16. * s, dim);
