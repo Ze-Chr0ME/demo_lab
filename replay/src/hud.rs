@@ -376,9 +376,12 @@ impl Viewer {
         // Score and clock (#ScoreAndTime, 84 px wide at 1080p).
         let (x0, x1) = (cx - 35., cx + 35.);
         l.fill(x0, 4., x1, 31., Color::from_black_alpha(200));
+        // Score half: 106 px (1080p) container fading out at the bottom, split by a hairline.
         l.vgrad(x0, 31., x1, 80., Color::from_black_alpha(150), Color::from_black_alpha(90));
+        l.vgrad(x0, 80., x1, 92., Color::from_black_alpha(90), Color::TRANSPARENT);
         l.hgrad(x0, 31., cx, 32., Color::TRANSPARENT, Color::from_white_alpha(40));
         l.hgrad(cx, 31., x1, 32., Color::from_white_alpha(40), Color::TRANSPARENT);
+        l.vgrad(cx - 0.5, 32., cx + 0.5, 86., Color::from_white_alpha(40), Color::TRANSPARENT);
         if let Some(b) = planted {
             let pulse = 0.75 + 0.25 * ((self.t - b.0 as f32) / d.hz * std::f32::consts::TAU / 0.8).sin();
             l.icon("hud/teamcounter/teamcounter_bomb-planted", cx, 17.5, Align2::CENTER_CENTER, 22., alpha(Color::from_rgb(184, 0, 0), pulse));
@@ -388,11 +391,11 @@ impl Viewer {
         let alive = |ct: bool| poses.iter().flatten().filter(|q| q.ct == ct && q.hp > 0).count();
         for (ct, x, sc, col) in [(true, cx - 17., ct_score, CT_SCORE), (false, cx + 17., t_score, T_SCORE)] {
             l.text(Face::Wide, 14., &sc.to_string(), x, 47., Align2::CENTER_CENTER, col);
-            l.text(Face::Medium, 7., &alive(ct).to_string(), x + 3., 68.5, Align2::LEFT_CENTER, col);
+            l.text(Face::Medium, 7.5, &alive(ct).to_string(), x - 2.5, 70., Align2::LEFT_CENTER, col);
             // Alive pawn icon: head and shoulders.
             let p = l.ui.painter();
-            p.circle_filled(l.p(x - 4.5, 65.6), 1.6 * l.k, col);
-            p.rect_filled(l.rect(x - 6.5, 67.6, x - 2.5, 72.), 1.2 * l.k, col);
+            p.circle_filled(l.p(x - 5.5, 67.), 1.6 * l.k, col);
+            p.rect_filled(l.rect(x - 7.5, 69., x - 3.5, 73.5), 1.2 * l.k, col);
         }
 
         let kills_this_round = |id: u64| {
@@ -552,11 +555,11 @@ impl Viewer {
         let hr = l.text(Face::Wide, 22.5, &hp, cx - 193., 857., Align2::RIGHT_CENTER, col);
         let hw = hr.width() / l.k;
         // The underline spans the digits' ink, not the padded text box.
-        l.fill(cx - 193. - hw + 3., 873.5, cx - 197., 876.5, col);
+        l.fill(cx - 193. - hw + 3., 873., cx - 197., 877., col);
         if p.armor > 0 {
-            let sx = cx - 193. - hw - 22.;
+            let sx = cx - 193. - hw - 19.;
             l.icon(if p.helmet { "hud/armor_helmet" } else { "hud/armor" }, sx, 857., Align2::CENTER_CENTER, 38., col);
-            l.text(Face::Bold, 8., &p.armor.to_string(), sx, 861., Align2::CENTER_CENTER, col);
+            l.text(Face::Wide, 9., &p.armor.to_string(), sx, 862., Align2::CENTER_CENTER, col);
         }
         // Name, avatar.
         l.text(Face::Medium, 9., &track.name, cx - 179., 856.5, Align2::LEFT_CENTER, col);
@@ -581,13 +584,10 @@ impl Viewer {
         let def = sample.map(|s| s.def).filter(|d| *d > 0);
         let skin = sample.and_then(|s| lang()?.skin(s.paint));
         let name = lang().map_or_else(|| item.to_uppercase(), |g| g.weapon(item, def));
-        if skin.is_some() {
-            l.text(Face::Medium, 9.5, &name, cx + 180., 849.5, Align2::RIGHT_CENTER, Color::from_gray(220));
-        } else {
-            l.text(Face::Medium, 9.5, &name, cx + 180., 856.5, Align2::RIGHT_CENTER, Color::from_gray(220));
-        }
+        // Weapon name on top whether or not a finish name follows.
+        l.text(Face::Narrow, 9.5, &name, cx + 183., 846.5, Align2::RIGHT_CENTER, Color::from_gray(220));
         if let Some((skin, c)) = skin {
-            l.text(Face::Medium, 9., skin, cx + 180., 865., Align2::RIGHT_CENTER, c);
+            l.text(Face::Narrow, 9., skin, cx + 183., 862.5, Align2::RIGHT_CENTER, c);
         }
         // Ammo: magazine, underline, reserve magazines.
         let clip = sample.filter(|s| s.def > 0 && s.clip >= 0).map(|s| s.clip as i32)
@@ -681,6 +681,10 @@ impl Viewer {
             paint.image(tex.id(), radar, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color::from_rgba_premultiplied(255, 255, 255, 0));
         }
         paint.rect_stroke(radar, 0., Stroke::new(1. * l.k, alpha(CT_HUD, 0.9)));
+        // Bombsite letters over the overview's site markers.
+        for (letter, x, y) in [("B", 55., 31.5), ("A", 196.8, 42.5)] {
+            l.text_shadow(Face::Bold, 9.5, letter, x, y, Align2::CENTER_CENTER, Color::from_rgb(200, 166, 80), 0.6);
+        }
         let (ox, oy, scale) = RADAR_POS;
         let to = |p: [f32; 3]| pos2(radar.left() + (p[0] - ox) / scale / 1024. * side, radar.top() + (oy - p[1]) / scale / 1024. * side);
         let tick = self.t as i32;
@@ -761,7 +765,7 @@ impl Viewer {
         let d = &self.d;
         let r = &d.rounds[d.round_at(self.t)];
         let right = l.r.width() / l.k - 8.;
-        let mut y = 63.;
+        let mut y = 61.5;
         let me = (self.free.is_none()).then(|| d.tracks.get(self.player).map(|t| t.id)).flatten();
         for k in d.kills.iter().filter(|k| k.tick >= r.start && k.tick as f32 <= self.t) {
             let local = me == Some(k.killer) || me == Some(k.victim);
@@ -775,7 +779,7 @@ impl Viewer {
             let col = |id: u64| alpha(match side(id) { Some(true) => CT_FEED, Some(false) => T_FEED, None => Color::WHITE }, fade);
             let clan = |id: u64| info.and_then(|f| f.players.get(&id)).map(|p| p.clan.as_str()).filter(|c| !c.is_empty());
             let cap = 8.6;
-            let face = Face::Medium;
+            let face = Face::Narrow;
             let blind = d.tracks.iter().find(|t| t.id == k.killer).and_then(|t| t.at(k.tick as f32)).is_some_and(|p| p.blinded);
             // Measure the row from right to left.
             let mut parts: Vec<(f32, Box<dyn Fn(f32, f32) + '_>)> = Vec::new();
@@ -783,8 +787,9 @@ impl Viewer {
                 let mut v: Vec<(f32, Box<dyn Fn(f32, f32) + '_>)> = Vec::new();
                 if let Some(tag) = clan(id) {
                     let t = format!("[{tag}]");
-                    let w = l.width(face, cap, &t);
-                    v.push((w + 3., Box::new(move |x, y| { l.text_shadow(face, cap, &t, x, y, Align2::LEFT_CENTER, col(id), 0.8 * fade); })));
+                    // Clan tags read lighter and narrower than names.
+                    let w = l.width(Face::Light, cap, &t);
+                    v.push((w + 3., Box::new(move |x, y| { l.text_shadow(Face::Light, cap, &t, x, y, Align2::LEFT_CENTER, col(id), 0.8 * fade); })));
                 }
                 let n = d.name(id).to_owned();
                 let w = l.width(face, cap, &n);
@@ -799,7 +804,7 @@ impl Viewer {
                     parts.extend(name_part(k.assister));
                 }
             }
-            let icon_h = 16.;
+            let icon_h = 18.;
             let mut icons: Vec<Option<ImageSource<'static>>> = Vec::new();
             if k.flash_assist {
                 icons.push(icon("hud/deathnotice/blind_kill"));
@@ -818,7 +823,7 @@ impl Viewer {
             }
             parts.extend(name_part(k.victim));
             let width: f32 = parts.iter().map(|p| p.0).sum::<f32>() + 16.;
-            let h = 21.;
+            let h = 24.5;
             let row = l.rect(right - width, y, right, y + h);
             let rounding = 2.5 * l.k;
             let killer_local = me == Some(k.killer);

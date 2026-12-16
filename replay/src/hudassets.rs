@@ -339,6 +339,8 @@ pub enum Face {
     Light = 2,
     /// Bold, drawn 1.14x wider: Stratum2's big HUD digits are wider than Bahnschrift's.
     Wide = 3,
+    /// Medium, drawn 0.92x narrower: the kill feed's Stratum2 Regular.
+    Narrow = 4,
 }
 
 /// One rasterized line of text: white coverage in a texture, sized in physical pixels.
@@ -360,11 +362,16 @@ pub struct Typer {
 
 impl Face {
     fn index(self) -> usize {
-        if self == Face::Wide { 0 } else { self as usize }
+        match self {
+            Face::Wide => 0,
+            Face::Narrow => 1,
+            f => f as usize,
+        }
     }
     fn stretch(self) -> f32 {
         match self {
             Face::Wide => 1.14,
+            Face::Narrow => 0.92,
             Face::Light => 0.74,
             _ => 1.,
         }
