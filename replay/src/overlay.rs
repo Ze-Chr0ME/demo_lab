@@ -39,6 +39,37 @@ fn soft_line(points: &[Pos2], half: f32, color: Color) -> egui::Mesh {
     mesh
 }
 
+/// Chaikin corner cutting, keeping the ends, over points at least `spacing` px apart: CS2
+/// rounds a bounce into a U where the raw samples meet in a V with a pointed tip (sm4 13240),
+/// and a grenade settling would otherwise fold the line into spikes.
+fn round_corners(points: &[Pos2], spacing: f32) -> Vec<Pos2> {
+    let mut out: Vec<Pos2> = Vec::with_capacity(points.len());
+    for (i, &p) in points.iter().enumerate() {
+        if i + 1 == points.len() {
+            if out.len() > 1 && out.last().is_some_and(|l| l.distance(p) < spacing) {
+                out.pop();
+            }
+            out.push(p);
+        } else if out.last().is_none_or(|l| l.distance(p) >= spacing) {
+            out.push(p);
+        }
+    }
+    for _ in 0..3 {
+        if out.len() < 3 {
+            break;
+        }
+        let mut next = Vec::with_capacity(2 * out.len());
+        next.push(out[0]);
+        for w in out.windows(2) {
+            next.push(w[0].lerp(w[1], 0.25));
+            next.push(w[0].lerp(w[1], 0.75));
+        }
+        next.push(out[out.len() - 1]);
+        out = next;
+    }
+    out
+}
+
 /// CS2 starts a trail this long after the grenade leaves the hand (he_molly 2196: the HE
 /// thrown at 2087 is drawn from 2093 on; sm4: no rise from the hand at 13043-13047).
 const TRAIL_SKIP: f32 = 0.09;
@@ -108,8 +139,9 @@ impl Viewer {
             let flush = |run: &mut Vec<Pos2>, k: f32| {
                 if run.len() > 1 && k > 0. {
                     let [r, g, b] = halo.map(|c| (c * k) as u8);
-                    paint.add(soft_line(run, 15. * s * k, Color::from_rgba_premultiplied(r, g, b, 0)));
-                    paint.add(egui::Shape::line(run.clone(), Stroke::new(5. * s * k.sqrt(), core.gamma_multiply(k))));
+                    let line = round_corners(run, 4. * s);
+                    paint.add(soft_line(&line, 15. * s * k, Color::from_rgba_premultiplied(r, g, b, 0)));
+                    paint.add(egui::Shape::line(line, Stroke::new(5. * s * k.sqrt(), core.gamma_multiply(k))));
                 }
             };
             for (tick, p) in points {
