@@ -29,7 +29,8 @@ out vec4 color;
 float dist(float d){ return 1./(1.-d*(1.-1.5/11000.)); }
 void main(){
     vec2 size=vec2(textureSize(smoke,0));
-    float z=dist(texelFetch(scene,ivec2(uv*vec2(textureSize(scene,0))),0).x);
+    float opaque=texelFetch(scene,ivec2(uv*vec2(textureSize(scene,0))),0).x;
+    float z=dist(opaque);
     vec2 f=uv*size-.5, base=floor(f), w=f-base;
     vec4 sum=vec4(0);
     float total=0., best=1e9;
@@ -45,6 +46,10 @@ void main(){
         if(dz<best){ best=dz; nearest=c; }
     }
     color=total>1e-2?sum/total:nearest;
+    // The following spectator outline pass tests which body pixels are
+    // hidden. Only mark opaque smoke in front of the nearest surface.
+    // The viewmodel clears this depth buffer immediately after outlines.
+    gl_FragDepth=color.a>.90 ? 0. : opaque;
 }"#;
 
 struct Cache {
@@ -371,9 +376,11 @@ impl Pass {
             g.active_texture(gl::TEXTURE10);
             g.bind_texture(gl::TEXTURE_2D, Some(self.color));
             g.use_program(Some(self.blit));
-            g.draw_arrays(gl::TRIANGLES, 0, 3);
             g.depth_mask(true);
             g.enable(gl::DEPTH_TEST);
+            g.depth_func(gl::ALWAYS);
+            g.draw_arrays(gl::TRIANGLES, 0, 3);
+            g.depth_func(gl::LESS);
             g.disable(gl::BLEND);
             g.active_texture(gl::TEXTURE0);
             if cache.timer.is_some() {
