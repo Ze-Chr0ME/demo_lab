@@ -35,6 +35,20 @@ const GRADE: &str = r#"
 uniform vec2 tone;
 uniform vec4 fog;
 uniform vec3 camera;
+uniform int effect_count;
+uniform vec4 effect_lights[16]; // pairs of position/radius and linear RGB
+vec3 effect_light(vec3 p,vec3 n){
+    vec3 sum=vec3(0.);
+    for(int i=0;i<effect_count;i++){
+        vec4 l=effect_lights[i*2];
+        vec3 d=l.xyz-p;
+        float r2=dot(d,d);
+        float falloff=max(0.,1.-r2/(l.w*l.w));
+        float cosine=max(0.,dot(n,d)*inversesqrt(max(r2,0.01)));
+        sum+=effect_lights[i*2+1].rgb*(cosine*falloff*falloff);
+    }
+    return sum;
+}
 vec3 film(vec3 x){
     return (x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14);
 }
@@ -134,6 +148,8 @@ void main(){
         }
         if(light.x>0.) diffuse+=vec3(0.98,0.88,0.75)*max(0.,color.a+relief)*direct;
         else diffuse*=max(0.2,1.+relief);
+        vec3 normal=normalize(cross(dFdx(local),dFdy(local)));
+        diffuse+=effect_light(local,normal);
         rgb=albedo*albedo*diffuse+specular;
     }
     finalColor=vec4(atmosphere(rgb,local),1.);
@@ -192,6 +208,7 @@ void main(){
     float lit=shade(statics,static_light,lift,0.0006,1./4096.)*shade(players,player_light,lift,0.0008,1./2048.);
     float sky=0.5+0.5*nn.z;
     vec3 light=mix(vec3(0.30,0.28,0.26),vec3(0.52,0.58,0.66),sky)+vec3(0.94,0.84,0.71)*max(dot(nn,sun),0.)*0.9*lit;
+    light+=effect_light(world,nn);
     finalColor=vec4(atmosphere(surface.rgb*surface.rgb*light,world),1.);
 }"#;
 
@@ -280,6 +297,8 @@ layout(location=0) in vec3 center;
 layout(location=1) in vec4 cell;
 layout(location=2) in vec4 params; // size, kind, age, seed
 layout(location=3) in float alpha;
+layout(location=4) in vec4 crop;
+flat out vec4 bounds;
 uniform mat4 vp;
 uniform vec3 right;
 uniform vec3 up;
@@ -289,19 +308,24 @@ flat out vec4 p;
 out float a;
 void main(){
     vec2 corner=vec2(gl_VertexID & 1,gl_VertexID >> 1)*2.-1.;
+    bounds=crop;
     flame_uv=mix(cell.xy,cell.zw,vec2(0.5)+corner*vec2(0.5,-0.5));
     // Flames stand upright; glows and puffs face the camera.
-    vec3 u=params.y<0.5?vec3(0,0,1):up;
+    vec3 u=(params.y==0. || params.y==9.)?vec3(0,0,1):up;
     vec3 r=right;
-    if(params.y==4. || params.y==6.){
+    if(params.y==8. || params.y==10. || params.y==11. || params.y==12.){
+        float angle=params.w*2.4+params.z*0.18;
+        r=right*cos(angle)+up*sin(angle);
+        u=up*cos(angle)-right*sin(angle);
+    }else if(params.y==4. || params.y==6. || params.y==14.){
         vec3 n=cell.xyz;
         r=normalize(cross(n,abs(n.z)<0.95?vec3(0,0,1):vec3(0,1,0)));
         u=cross(n,r);
-    }else if(params.y==3.){
+    }else if(params.y==3. || params.y==15.){
         vec2 d=vec2(dot(cell.xyz,right),dot(cell.xyz,up));
         d=length(d)>0.01?normalize(d):vec2(1.,0.);
         r=right*d.x+up*d.y;
-        u=(up*d.x-right*d.y)*0.18;
+        u=(up*d.x-right*d.y)*(params.y==15.?0.042:0.18);
     }
     vec3 w=center+(r*corner.x+u*corner.y)*params.x;
     gl_Position=vp*vec4(w,1);
@@ -310,8 +334,13 @@ void main(){
 const SPRITE_FRAG: &str = r#"#version 330 core
 in vec2 uv;
 in vec2 flame_uv;
-uniform sampler2D flames;
-uniform bool textured_fire;
+flat in vec4 bounds;
+uniform sampler2D molotov;
+uniform sampler2D incendiary;
+uniform sampler2D blast_smoke;
+uniform sampler2D blast_fire;
+uniform sampler2D spray;
+uniform sampler2D flare;
 flat in vec4 p;
 in float a;
 out vec4 finalColor;
@@ -320,11 +349,16 @@ float noise(vec2 x){ vec2 i=floor(x),f=fract(x); f=f*f*(3.-2.*f);
     return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y); }
 void main(){
     float kind=p.y, age=p.z, seed=p.w;
-    if(kind<0.5){
-        if(textured_fire){
-            vec4 f=texture(flames,flame_uv);
-            float edge=1.-smoothstep(0.85,1.,max(abs(uv.x),abs(uv.y)));
-            finalColor=vec4(f.rgb*edge*a*1.18,edge*a*f.r*0.52);
+    bool textured=bounds.z>0.;
+    if(textured && (any(lessThan(flame_uv,bounds.xy)) || any(greaterThan(flame_uv,bounds.zw)))) discard;
+    if(kind==0. || kind==9.){
+        if(textured){
+            // The newer incendiary sheet stores linear HDR radiance in BC6H.
+            vec3 f=kind==9.?texture(incendiary,flame_uv).rgb:texture(molotov,flame_uv).rgb;
+            float t=kind==9.?f.r/(2.5+f.r):f.r;
+            vec3 heat=kind==9.?vec3(1.,0.74,0.44):vec3(1.,0.49,0.18);
+            vec3 c=mix(heat,vec3(1.,0.92,0.76),smoothstep(0.18,0.85,t));
+            finalColor=vec4(c*t*a*(kind==9.?2.2:2.2),kind==9.?0.:min(1.,t*a)*0.8);
             return;
         }
         // Flame: soft tongue licked upward by scrolling noise; hot core, orange body, dim tips.
@@ -345,20 +379,35 @@ void main(){
         float g=exp(-r*r*5.)*1.2+exp(-r*r*40.)*1.5;
         vec3 col=mix(vec3(1.,0.62,0.25),vec3(1.,0.97,0.9),seed);
         finalColor=vec4(col*g*a,0.);
-    }else if(kind==7.){
-        // Flashbang glare with a short horizontal flare and diffraction spokes.
-        float r=length(uv);
-        float angle=atan(uv.y,uv.x);
-        float beams=pow(abs(cos(5.*angle)),22.)*0.7+pow(abs(cos(angle)),120.);
-        float intensity=(exp(-7.*r*r)*1.6+beams*exp(-3.2*r))*a;
-        finalColor=vec4(vec3(0.87,0.94,1.)*intensity*(1.-smoothstep(0.75,1.,r)),0.);
+    }else if(kind==7. || kind==13.){
+        vec3 f=textured?texture(flare,flame_uv).rgb:vec3(exp(-dot(uv,uv)*9.));
+        vec3 tint=kind==7.?vec3(0.89,0.96,1.):vec3(1.,0.68,0.38);
+        finalColor=vec4(tint*f*a,0.);
     }else if(kind==8.){
-        // Rolling hot gas cools to a smoky orange rim.
-        float n=noise(uv*4.+seed-vec2(0.,age*6.))*0.7+noise(uv*10.-seed)*0.3;
-        float heat=1.-length(uv)+0.78*(n-0.5)-age*0.8;
-        float d=smoothstep(0.,0.4,heat)*a*(1.-smoothstep(0.8,1.,length(uv)));
-        vec3 col=mix(vec3(0.57,0.095,0.015),vec3(1.,0.84,0.41),smoothstep(0.1,0.91,heat));
-        finalColor=vec4(col*d,d*0.62);
+        vec4 f=textured?texture(blast_smoke,flame_uv):vec4(vec3(0.62),1.-smoothstep(0.3,0.8,length(uv)));
+        float d=f.a*a;
+        float heat=1.-smoothstep(0.1,0.7,age);
+        vec3 c=mix(vec3(0.13,0.075,0.058),vec3(0.75,0.2,0.05),heat*heat);
+        finalColor=vec4(c*d*(0.62+max(0.,f.r-0.53)*5.),d);
+    }else if(kind==10.){
+        float t=textured?texture(blast_fire,flame_uv).r:exp(-dot(uv,uv)*9.);
+        // Young fireballs burn cream-white, older ones orange.
+        vec3 c=mix(vec3(1.,0.36,0.1),vec3(1.,0.9,0.72),smoothstep(0.05,0.4,t)*(1.-0.8*age));
+        finalColor=vec4(c*t*a*1.5,t*a*0.1);
+    }else if(kind==11. || kind==12.){
+        vec3 f=textured?texture(spray,flame_uv).rgb:vec3(exp(-dot(uv,uv)*9.));
+        vec3 c=kind==11.?vec3(0.4,1.,0.93)*f.r*1.3:f;
+        finalColor=vec4(c*a,min(1.,f.r*a*0.6));
+    }else if(kind==14.){
+        float n=noise(uv*5.+seed)*0.65+noise(uv*19.-seed)*0.35;
+        float d=(1.-smoothstep(0.08,0.94,length(uv)+0.4*(n-0.5)))*a;
+        finalColor=vec4(vec3(0.055,0.036,0.028)*d*n,d);
+    }else if(kind==15.){
+        float glow=exp(-uv.y*uv.y*5.)*(1.-abs(uv.x))*a;
+        finalColor=vec4(vec3(1.,0.86,0.56)*glow,0.);
+    }else if(kind==16.){
+        float d=exp(-dot(uv,uv)*6.)*a;
+        finalColor=vec4(vec3(0.28,1.,0.95)*d,0.);
     }else if(kind==3.){
         float glow=exp(-dot(uv,uv)*3.5)*a;
         finalColor=vec4(vec3(1.,0.68,0.2)*glow*1.9,0.);
@@ -389,8 +438,10 @@ struct SpriteInstance {
     cell: [f32; 4],
     params: [f32; 4],
     alpha: f32,
+    bounds: [f32; 4],
 }
-/// Effect quad. Kinds 0-2 are flame/glow/puff, 3-6 spark/hole/blood/stain.
+/// Effect quad. Kinds 1-6 are glow/puff/spark/hole/blood/stain.
+/// Grenade-specific kinds are named in grenades.rs. Sheet ages are normalized.
 pub struct Sprite {
     /// Surface normal for decals or velocity for sparks. Other sprites face the viewer.
     pub axis: Vec3,
@@ -402,8 +453,7 @@ pub struct Sprite {
     pub alpha: f32,
 }
 struct Sprites {
-    flames: Option<gl::Texture>,
-    frames: Vec<[f32; 4]>,
+    sheets: [Option<(gl::Texture, Vec<Vec<crate::world::ParticleFrame>>)>; 6],
     program: gl::Program,
     vao: gl::VertexArray,
     buf: gl::Buffer,
@@ -462,6 +512,7 @@ pub struct Renderer {
     map_player_light: gl::UniformLocation,
     map_inv_vp: gl::UniformLocation,
     cameras: [gl::UniformLocation; 2],
+    effect_uniforms: [[gl::UniformLocation; 2]; 2],
     sky: Option<gl::Texture>,
     pub models: Library,
     pub surfaces: crate::surfaces::Surfaces,
@@ -487,6 +538,7 @@ pub struct View {
     pub capture: Option<std::path::PathBuf>,
     pub smokes: Vec<SmokeVolume>,
     pub sprites: Vec<Sprite>,
+    pub lights: Vec<crate::grenades::Light>,
 }
 
 fn planes(m: Mat4) -> [Vec4; 6] {
@@ -718,7 +770,7 @@ impl Renderer {
                 let buf = g.create_buffer().map_err(anyhow::Error::msg)?;
                 g.bind_buffer(gl::ARRAY_BUFFER, Some(buf));
                 let stride = size_of::<SpriteInstance>() as i32;
-                for (i, n, off) in [(0, 3, 0), (1, 4, 12), (2, 4, 28), (3, 1, 44)] {
+                for (i, n, off) in [(0, 3, 0), (1, 4, 12), (2, 4, 28), (3, 1, 44), (4, 4, 48)] {
                     g.enable_vertex_attrib_array(i);
                     g.vertex_attrib_pointer_f32(i, n, gl::FLOAT, false, stride, off);
                     g.vertex_attrib_divisor(i, 1);
@@ -726,22 +778,30 @@ impl Renderer {
                 g.bind_vertex_array(None);
                 let u = ["vp", "right", "up"].map(|n| g.get_uniform_location(program, n).unwrap());
                 g.use_program(Some(program));
-                g.uniform_1_i32(g.get_uniform_location(program, "flames").as_ref(), 6);
-                g.uniform_1_i32(g.get_uniform_location(program, "textured_fire").as_ref(), world.flames.is_some() as i32);
-                let (flames, frames) = if let Some(sheet) = world.flames {
+                let names = ["molotov", "incendiary", "blast_smoke", "blast_fire", "spray", "flare"];
+                let mut sheets = std::array::from_fn(|_| None);
+                for (i, sheet) in world.particles.into_iter().enumerate() {
+                    use heatel::texture::PixelFormat;
+                    let unit = 6 + i as u32;
+                    g.uniform_1_i32(g.get_uniform_location(program, names[i]).as_ref(), unit as i32);
+                    let Some(sheet) = sheet else { continue };
+                    let format = match sheet.format {
+                        PixelFormat::Bc1 => 0x83f0, // COMPRESSED_RGB_S3TC_DXT1_EXT
+                        PixelFormat::Bc3 => 0x83f3, // COMPRESSED_RGBA_S3TC_DXT5_EXT
+                        PixelFormat::Bc6h => gl::COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT,
+                        PixelFormat::Bc7 => gl::COMPRESSED_RGBA_BPTC_UNORM,
+                        _ => continue,
+                    };
                     let tex = g.create_texture().map_err(anyhow::Error::msg)?;
                     let image = sheet.image;
-                    g.active_texture(gl::TEXTURE6);
+                    g.active_texture(gl::TEXTURE0 + unit);
                     g.bind_texture(gl::TEXTURE_2D, Some(tex));
-                    g.tex_image_2d(gl::TEXTURE_2D, 0, gl::RGBA8 as i32, image.w, image.h, 0, gl::RGBA, gl::UNSIGNED_BYTE, Some(&image.data));
-                    g.tex_parameter_i32(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, gl::LINEAR_MIPMAP_LINEAR as i32);
-                    g.tex_parameter_i32(gl::TEXTURE_2D, gl::TEXTURE_MAX_LEVEL, 3);
-                    g.generate_mipmap(gl::TEXTURE_2D);
-                    (Some(tex), sheet.frames)
-                } else {
-                    (None, vec![])
-                };
-                Sprites { program, vao, buf, u, flames, frames }
+                    g.compressed_tex_image_2d(gl::TEXTURE_2D, 0, format as i32, image.w, image.h,
+                        0, image.data.len() as i32, &image.data);
+                    g.tex_parameter_i32(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, gl::LINEAR as i32);
+                    sheets[i] = Some((tex, sheet.sequences));
+                }
+                Sprites { program, vao, buf, u, sheets }
             };
             let shadow = |size: i32| -> Result<Shadow> {
                 let depth = g.create_texture().map_err(anyhow::Error::msg)?;
@@ -803,6 +863,8 @@ impl Renderer {
                 "Map upload failed ({err:#x}). OpenGL 4.2 with BPTC texture compression is required."
             );
             Ok(Arc::new(Self {
+                effect_uniforms: [program,skin.program].map(|p| ["effect_count", "effect_lights[0]"]
+                    .map(|name| g.get_uniform_location(p, name).unwrap())),
                 cameras: [program,skin.program].map(|p| g.get_uniform_location(p,"camera").unwrap()),
                 sprites,
                 skin,
@@ -877,18 +939,31 @@ impl Renderer {
         let mut order: Vec<_> = v.sprites.iter().collect();
         order.sort_by(|a, b| b.pos.distance_squared(v.eye).total_cmp(&a.pos.distance_squared(v.eye)));
         let mut verts = Vec::with_capacity(order.len());
-        let frames = &self.sprites.frames;
         for s in order {
-            let cell = if s.kind == 0 && !frames.is_empty() {
-                frames[(s.age * 30.) as usize % frames.len()]
-            } else { s.axis.extend(0.).into() };
-            verts.push(SpriteInstance { center: s.pos.into(), cell, params: [s.size, s.kind as f32, s.age, s.seed], alpha: s.alpha });
+            let sheet = match s.kind {
+                0 => Some(0), 9 => Some(1), 8 => Some(2), 10 => Some(3),
+                11 | 12 => Some(4), 7 | 13 => Some(5), _ => None,
+            };
+            let mut cell = s.axis.extend(0.).to_array();
+            let mut bounds = [0.; 4];
+            if let Some((_, sequences)) = sheet.and_then(|i| self.sprites.sheets[i].as_ref()) {
+                let seq = &sequences[s.seed as usize % sequences.len()];
+                let frame = seq[((s.age * seq.len() as f32) as usize).min(seq.len() - 1)];
+                cell = frame.uv;
+                bounds = frame.bounds;
+            }
+            verts.push(SpriteInstance { center: s.pos.into(), cell, bounds,
+                params: [s.size, s.kind as f32, s.age, s.seed], alpha: s.alpha });
         }
         unsafe {
             let s = &self.sprites;
             g.use_program(Some(s.program));
-            g.active_texture(gl::TEXTURE6);
-            g.bind_texture(gl::TEXTURE_2D, s.flames);
+            for (i, sheet) in s.sheets.iter().enumerate() {
+                if let Some((tex, _)) = sheet {
+                    g.active_texture(gl::TEXTURE6 + i as u32);
+                    g.bind_texture(gl::TEXTURE_2D, Some(*tex));
+                }
+            }
             g.bind_vertex_array(Some(s.vao));
             g.bind_buffer(gl::ARRAY_BUFFER, Some(s.buf));
             g.buffer_data_u8_slice(gl::ARRAY_BUFFER, bytemuck::cast_slice(&verts), gl::STREAM_DRAW);
@@ -943,6 +1018,19 @@ impl Renderer {
         let forward = v.vp.row(3).truncate();
         let ahead = (forward.truncate().normalize_or_zero() * 500.).extend(0.);
         let player_light = light_matrix(v.eye + ahead, 1300.);
+        let mut lights = [[0f32; 8]; 8];
+        let count = v.lights.len().min(lights.len());
+        for (out, light) in lights.iter_mut().zip(&v.lights) {
+            out[..4].copy_from_slice(&light.pos.extend(light.radius).to_array());
+            out[4..7].copy_from_slice(&light.color.to_array());
+        }
+        let upload_lights = |i: usize| unsafe {
+            let [num, data] = &self.effect_uniforms[i];
+            g.uniform_1_i32(Some(num), count as i32);
+            if count > 0 {
+                g.uniform_4_f32_slice(Some(data), bytemuck::cast_slice(&lights[..count]));
+            }
+        };
         unsafe {
             let mut viewport = [0i32; 4];
             g.get_parameter_i32_slice(gl::VIEWPORT, &mut viewport);
@@ -968,6 +1056,7 @@ impl Renderer {
                 g.bind_texture(gl::TEXTURE_2D, Some(t));
             }
             g.use_program(Some(self.program));
+            upload_lights(0);
             g.uniform_3_f32_slice(Some(&self.cameras[0]),&v.eye.to_array());
             g.uniform_matrix_4_f32_slice(Some(&self.map_player_light), false, &player_light.to_cols_array());
             g.uniform_matrix_4_f32_slice(Some(&self.map_inv_vp), false, &v.vp.inverse().to_cols_array());
@@ -976,6 +1065,7 @@ impl Renderer {
                 g.bind_texture(gl::TEXTURE_CUBE_MAP, Some(sky));
             }
             g.use_program(Some(self.skin.program));
+            upload_lights(1);
             g.uniform_3_f32_slice(Some(&self.cameras[1]),&v.eye.to_array());
             g.uniform_matrix_4_f32_slice(Some(&self.skin.static_light), false, &self.static_light.to_cols_array());
             g.uniform_matrix_4_f32_slice(Some(&self.skin.player_light), false, &player_light.to_cols_array());
