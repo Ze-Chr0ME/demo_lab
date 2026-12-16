@@ -5,7 +5,8 @@
 //! Sprite kinds used here (see render::SPRITE_FRAG):
 //! 0 Molotov flame sheet, 9 incendiary flame sheet (HDR), 1 glow, 2 puff,
 //! 7 flashbang flare, 8 HE smoke sheet, 10 HE fireball sheet, 11 incendiary spray,
-//! 12 Molotov spray, 13 orange flare, 14 scorch decal, 15 spark streak, 16 teal glow.
+//! 12 Molotov spray, 13 orange flare, 14 scorch decal, 15 spark streak, 16 teal glow,
+//! 17 HE flash.
 use crate::{demo::{Demo, Effect}, render::Sprite};
 use glam::Vec3;
 
@@ -37,57 +38,47 @@ impl Out<'_> {
     }
 }
 
+// In the 64 Hz B-site clips the first burst appears five ticks after the event.
+// Apply only to the particles and their light. Audio and HUD use demo time.
+const BURST_DELAY: f32 = 5. / 64.;
+
 /// HE explosion.
 fn he(o: &mut Out, lights: &mut Vec<Light>, pos: Vec3, a: f32, scale: f32) {
-    let c = pos + Vec3::Z * 18. * scale;
-    // explosion_hegrenade_light: 0.225 s, color (255,108,34). The flash is white-hot at first.
-    if a < 0.7 {
-        let k = (1. - a / 0.7).powi(3);
-        let white = (1. - a / 0.12).max(0.);
+    let c = pos + Vec3::Z * 12. * scale;
+    // explosion_hegrenade_light is short-lived. The surrounding glow comes
+    // from the flare, not from keeping the nearby walls lit as the smoke rises.
+    if a < 0.225 {
+        let k = 1. - a / 0.225;
         lights.push(Light {
             pos: c + Vec3::Z * 30. * scale,
-            radius: 430. * scale,
-            color: (Vec3::new(1., 0.42, 0.13) * 2.6 + Vec3::new(1., 0.85, 0.6) * 2.4 * white) * k,
+            radius: 340. * scale,
+            color: Vec3::new(1., 0.42, 0.13) * 1.35 * k,
         });
+        o.add(17, c + Vec3::Z * 12., scale * (235. + 250. * a), a, 0., (k * 2.8).min(1.));
     }
-    // Overbright flash and bloom halo around it.
-    if a < 0.4 {
-        let k = (1. - a / 0.4).powi(2);
-        o.add(13, c, scale * (230. + 380. * a), 0., 0., 1.3 * k);
-        o.add(1, c, scale * (150. + 260. * a), 0., 0.8, 1.1 * k);
-        o.add(1, c, scale * (420. + 200. * a), 0., 0.25, 0.3 * k);
-    }
-    // Fireball: CS2's embers child (fireball flame sheet, 1-2 s life, mostly gone in ~0.5 s).
+    // The smoke lobes are already visible against the first flash. Keep the
+    // low ones near the ground while the upper ones climb and cool first.
+    let spread = 1. - (-a * 6.).exp();
     for i in 0..14 {
         let f = i as f32;
-        let life = 0.32 + 0.22 * hash(f + 3.1);
-        let t = a / life;
-        if t >= 1. {
+        let life = 1.3 + 0.55 * hash(f + 11.);
+        if a >= life {
             continue;
         }
-        let (s, cs) = (f * 2.39996).sin_cos();
-        let dir = Vec3::new(s, cs, 0.25 + 0.9 * hash(f + 7.7)).normalize();
-        let reach = 1. - (-a * 9.).exp();
-        let p = c + dir * scale * (38. + 46. * hash(f)) * reach + Vec3::Z * a * 40. * scale;
-        let size = scale * (52. + 40. * hash(f + 1.3)) * (0.75 + 0.6 * reach);
-        o.add(10, p, size, t, f, 0.6 * (1. - t * t));
-    }
-    // Smoke core: 90-180 radius, 1-2 s, rises at ~90 u/s, starts at 1/3 size.
-    // Lit dark red-brown first, then dark brown-black.
-    for i in 0..11 {
-        let f = i as f32;
-        let life = 1.15 + 0.6 * hash(f + 11.);
-        let t = a / life;
-        if t >= 1. {
-            continue;
+        let (sn, cs) = (f * 2.39996 + 0.7).sin_cos();
+        let height = hash(f + 5.);
+        let reach = 18. + 35. * hash(f + 2.);
+        let off = Vec3::new(sn * reach, cs * reach, height * 67. - 3.);
+        let p = c + scale * (off * (0.35 + 0.65 * spread) + Vec3::Z * a * height * 43.);
+        let radius = scale * (53. + 35. * hash(f + 9.)) * (0.37 + 0.63 * spread);
+        let fade = ((life - a) / (life - 0.48)).clamp(0., 1.);
+        o.add(8, p, radius, a / life, f, (0.24 + 0.38 * spread * spread) * fade);
+        if a < 0.66 {
+            let t = a / 0.66;
+            // Pair flame and smoke at the same depth so each lobe glows
+            // from within, including those on the near side of the blast.
+            o.add(10, p, radius * 1.35, t, f, (1.25 - height * 0.66) * (1. - t * t));
         }
-        let (s, cs) = (f * 2.39996 + 0.7).sin_cos();
-        let spread = 1. - (-a * 5.5).exp();
-        let off = Vec3::new(s * 50., cs * 50., 10. + 80. * hash(f + 5.)) * (0.4 + 0.6 * hash(f + 2.));
-        let p = c + off * spread * scale + Vec3::Z * scale * (a * 34. - 8.);
-        let radius = scale * (58. + 38. * hash(f + 9.)) * (0.42 + 0.58 * spread) * (1. + 0.25 * t);
-        let alpha = ((a - 0.1) / 0.3).clamp(0., 1.).powi(2) * (1. - t).powf(1.4) * 1.15;
-        o.add(8, p, radius, t, f, alpha);
     }
     // Spark trails: gravity -500, ~0.5 s.
     if a < 0.6 {
@@ -99,9 +90,18 @@ fn he(o: &mut Out, lights: &mut Vec<Light>, pos: Vec3, a: f32, scale: f32) {
             }
             let (s, cs) = (f * 2.4 + 0.3).sin_cos();
             let v = Vec3::new(cs, s, 0.35 + 0.9 * hash(f + 17.)) * (420. + 330. * hash(f + 19.));
-            let p = c + (v * a - Vec3::Z * 250. * a * a) * scale;
-            let vel = v - Vec3::Z * 500. * a;
-            o.axis(15, p, vel, scale * (14. + 10. * hash(f)), a, f, 0.9 * (1. - a / life));
+            // A bright leading streak breaks up into tiny trailing flecks.
+            for j in 0..6 {
+                let seed = f + j as f32 * 4.7;
+                let dt = a - j as f32 * 0.014;
+                if dt <= 0. {
+                    break;
+                }
+                let p = c + (v * dt - Vec3::Z * 250. * dt * dt) * scale;
+                let len = if j == 0 { 14. } else { 1.5 + 4. * hash(seed) };
+                let k = (1. - a / life) * (1. - j as f32 * 0.14);
+                o.axis(15, p, v - Vec3::Z * 500. * dt, scale * len, a, seed, 1.35 * k);
+            }
         }
     }
     // Scorch decal.
@@ -255,7 +255,7 @@ pub fn append(sprites: &mut Vec<Sprite>, lights: &mut Vec<Light>, d: &Demo, t: f
         let a = (t - at as f32) / d.hz;
         match kind {
             1 => signals::flash(&mut o, lights, pos.into(), a),
-            2 => he(&mut o, lights, pos.into(), a, 1.),
+            2 if a >= BURST_DELAY => he(&mut o, lights, pos.into(), a - BURST_DELAY, 1.),
             5 => signals::final_pop(&mut o, pos.into(), a),
             _ => {}
         }

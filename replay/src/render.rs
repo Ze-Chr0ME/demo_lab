@@ -384,17 +384,28 @@ void main(){
         vec3 f=textured?texture(flare,flame_uv).rgb:vec3(exp(-dot(uv,uv)*9.));
         vec3 tint=kind==7.?vec3(0.89,0.96,1.):vec3(1.,0.68,0.38);
         finalColor=vec4(tint*f*a,0.);
+    }else if(kind==17.){
+        // Composite the bright core as a bounded glow in display space.
+        float d=exp(-dot(uv,uv)*5.)*a;
+        vec3 c=mix(vec3(1.,0.63,0.31),vec3(1.,0.96,0.84),sqrt(d));
+        finalColor=vec4(c*d,d*0.98);
     }else if(kind==8.){
         vec4 f=textured?texture(blast_smoke,flame_uv):vec4(vec3(0.62),1.-smoothstep(0.3,0.8,length(uv)));
-        float d=f.a*a;
-        float heat=1.-smoothstep(0.1,0.7,age);
-        vec3 c=mix(vec3(0.13,0.075,0.058),vec3(0.75,0.2,0.05),heat*heat);
-        finalColor=vec4(c*d*(0.62+max(0.,f.r-0.53)*5.),d);
+        float d=f.a*a*(1.-smoothstep(0.52,0.94,length(uv)));
+        float heat=1.-smoothstep(0.06,0.39,age);
+        float rim=clamp((f.r-0.53)*3.2,0.,1.);
+        vec3 soot=vec3(0.082,0.065,0.059)*(0.86+rim*0.65);
+        vec3 hot=mix(vec3(0.48,0.085,0.023),vec3(1.,0.52,0.21),smoothstep(0.76,1.,heat));
+        vec3 c=mix(soot,hot*(0.62+rim*0.52),heat);
+        finalColor=vec4(c*d,d);
     }else if(kind==10.){
         float t=textured?texture(blast_fire,flame_uv).r:exp(-dot(uv,uv)*9.);
-        // Young fireballs burn cream-white, older ones orange.
-        vec3 c=mix(vec3(1.,0.36,0.1),vec3(1.,0.9,0.72),smoothstep(0.05,0.4,t)*(1.-0.8*age));
-        finalColor=vec4(c*t*a*1.5,t*a*0.1);
+        float d=min(t*a*2.7,1.)*(1.-smoothstep(0.71,1.,age));
+        float core=smoothstep(0.05,0.51,t);
+        vec3 c=mix(vec3(1.,0.66,0.30),vec3(1.,0.92,0.80),core);
+        c=mix(c,vec3(0.88,0.25,0.065)+core*vec3(0.12,0.18,0.10),smoothstep(0.25,0.60,age));
+        c*=1.-0.80*smoothstep(0.63,0.95,age);
+        finalColor=vec4(c*d,d*0.97);
     }else if(kind==11. || kind==12.){
         vec3 f=textured?texture(spray,flame_uv).rgb:vec3(exp(-dot(uv,uv)*9.));
         vec3 c=kind==11.?vec3(0.4,1.,0.93)*f.r*1.3:f;
