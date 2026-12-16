@@ -46,7 +46,7 @@ impl Buffers{
             if !include(&mesh.name){continue}
             for p in &mesh.primitives{
                 if p.material.contains("sticker_gaps"){continue}
-                let Some(mat)=surface(a,&p.material,textures)? else {continue};
+                let Some(mat)=surface(a,&p.material,textures,false)? else {continue};
                 let vb=&mesh.vertices[p.vertices];
                 let Some(uv)=vb.uvs.first() else{continue};
                 let mut ids=vec![u32::MAX;vb.positions.len()];

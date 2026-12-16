@@ -14,6 +14,8 @@ layout(location=1) in vec2 uv;
 layout(location=2) in vec2 baked;
 layout(location=3) in vec4 tint;
 layout(location=4) in float layer;
+layout(location=5) in float normal_layer;
+flat out float detail;
 uniform mat4 vp;
 out vec3 texcoord;
 out vec2 light;
@@ -23,15 +25,35 @@ void main(){
     gl_Position=vp*vec4(position,1);
     if(layer < -1900.) gl_Position=vec4(position,1.);
     local=position;
+    detail=normal_layer;
     texcoord=vec3(uv,layer);
     light=baked;
     color=tint;
 }"#;
+// Shared by static geometry, skinned characters and the sky.
+const GRADE: &str = r#"
+uniform vec2 tone;
+uniform vec4 fog;
+uniform vec3 camera;
+vec3 film(vec3 x){
+    return (x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14);
+}
+vec3 grade(vec3 linearRgb){
+    return sqrt(clamp(film(linearRgb*tone.x*0.72)/film(vec3(tone.y)),0.,1.));
+}
+vec3 atmosphere(vec3 rgb,vec3 p){
+    float d=clamp((distance(p,camera)-fog.x)/max(fog.y-fog.x,1.),0.,1.);
+    return mix(grade(rgb),vec3(0.91,0.87,0.80),pow(d,fog.z)*fog.w);
+}
+"#;
 const FRAG: &str = r#"#version 330 core
 in vec3 texcoord;
 in vec2 light;
 in vec4 color;
 in vec3 local;
+flat in float detail;
+uniform vec3 sun;
+// GRADE
 uniform sampler2DArray tiles;
 uniform sampler2D irradiance;
 uniform sampler2D shadows;
@@ -73,8 +95,7 @@ void main(){
             vec4 a=inv_vp*vec4(local.xy,-1.,1.), b=inv_vp*vec4(local.xy,1.,1.);
             vec3 d=normalize(b.xyz/b.w-a.xyz/a.w);
             // Valve's cube faces line up with Source's Z-up axes directly.
-            vec3 c=texture(sky,d).rgb*1.7;
-            finalColor=vec4(sqrt(c/(1.+c))*1.12,1.);
+            finalColor=vec4(grade(texture(sky,d).rgb*0.76),1.);
             return;
         }
         float height=smoothstep(-0.15,0.82,texcoord.x);
@@ -88,16 +109,34 @@ void main(){
         bool cutout=texcoord.z<0.;
         vec4 surface=texture(tiles,vec3(texcoord.xy,cutout?-1.-texcoord.z:texcoord.z));
         if(cutout && surface.a<0.44) discard;
-        vec3 brightness=vec3(color.a);
+        vec3 albedo=rgb*surface.rgb;
+        vec3 diffuse=vec3(color.a*color.a);
+        float direct=1., specular=0., relief=0.;
         if(light.x>0.){
-            vec3 bounce=texture(irradiance,light).rgb;
-            float sun=texture(shadows,light).r*shade(players,player_light,local,0.0004,1./2048.);
-            brightness=sqrt(vec3(0.10)+min(bounce,vec3(2.))*0.84+vec3(0.94,0.84,0.71)*color.a*sun);
+            direct=texture(shadows,light).r*shade(players,player_light,local,0.0004,1./2048.);
+            diffuse=vec3(0.12)+min(texture(irradiance,light).rgb,vec3(3.))*0.84;
         }
-        rgb*=surface.rgb*brightness;
+        if(detail>=0.){
+            // Derivative cotangent frame supports the map's split streams and mirrored UVs.
+            vec3 a=dFdx(local),b=dFdy(local),n=normalize(cross(a,b));
+            vec2 u=dFdx(texcoord.xy),v=dFdy(texcoord.xy);
+            vec3 x=cross(b,n),y=cross(n,a);
+            vec3 t=x*u.x+y*v.x,bt=x*u.y+y*v.y;
+            vec3 nr=texture(tiles,vec3(texcoord.xy,detail)).rgb;
+            vec2 xy=(nr.rg*2.-1.)*0.8;
+            float inv=inversesqrt(max(1e-12,max(dot(t,t),dot(bt,bt))));
+            vec3 m=normalize(n*sqrt(max(0.01,1.-dot(xy,xy)))+(t*xy.x-bt*xy.y)*inv);
+            relief=dot(m-n,sun);
+            vec3 h=normalize(sun+normalize(camera-local));
+            float gloss=1.-nr.b;
+            specular=pow(max(dot(m,h),0.),mix(9.,110.,gloss*gloss))
+                     *(0.025+0.26*gloss)*max(dot(m,sun),0.)*direct;
+        }
+        if(light.x>0.) diffuse+=vec3(0.98,0.88,0.75)*max(0.,color.a+relief)*direct;
+        else diffuse*=max(0.2,1.+relief);
+        rgb=albedo*albedo*diffuse+specular;
     }
-    float haze=smoothstep(500.,4700.,1./gl_FragCoord.w)*0.43;
-    finalColor=vec4(mix(rgb,vec3(0.91,0.87,0.80),haze),1.);
+    finalColor=vec4(atmosphere(rgb,local),1.);
 }"#;
 
 const SKIN_VERT: &str = r#"#version 330 core
@@ -125,6 +164,7 @@ const SKIN_FRAG: &str = r#"#version 330 core
 in vec3 texcoord;
 in vec3 n;
 in vec3 world;
+// GRADE
 uniform sampler2DArray tiles;
 uniform vec3 sun;
 uniform bool depth_only;
@@ -152,9 +192,7 @@ void main(){
     float lit=shade(statics,static_light,lift,0.0006,1./4096.)*shade(players,player_light,lift,0.0008,1./2048.);
     float sky=0.5+0.5*nn.z;
     vec3 light=mix(vec3(0.30,0.28,0.26),vec3(0.52,0.58,0.66),sky)+vec3(0.94,0.84,0.71)*max(dot(nn,sun),0.)*0.9*lit;
-    vec3 rgb=surface.rgb*sqrt(light);
-    float haze=smoothstep(500.,4700.,1./gl_FragCoord.w)*0.43;
-    finalColor=vec4(mix(rgb,vec3(0.91,0.87,0.80),haze),1.);
+    finalColor=vec4(atmosphere(surface.rgb*surface.rgb*light,world),1.);
 }"#;
 
 fn link(g: &gl::Context, vert: &str, frag: &str) -> Result<gl::Program> {
@@ -353,6 +391,7 @@ pub struct Renderer {
     players: Shadow,
     map_player_light: gl::UniformLocation,
     map_inv_vp: gl::UniformLocation,
+    cameras: [gl::UniformLocation; 2],
     sky: Option<gl::Texture>,
     pub models: Library,
     program: gl::Program,
@@ -401,7 +440,16 @@ impl Renderer {
                 world.colors.len() <= g.get_parameter_i32(gl::MAX_ARRAY_TEXTURE_LAYERS) as usize,
                 "Insufficient GPU texture layers"
             );
-            let program = link(g, VERT, FRAG)?;
+            let lit_program = |vert, frag: &str| -> Result<_> {
+                let program = link(g, vert, &frag.replace("// GRADE", GRADE))?;
+                g.use_program(Some(program));
+                let l = &world.lighting;
+                g.uniform_2_f32(g.get_uniform_location(program,"tone").as_ref(),l.exposure,l.white);
+                g.uniform_4_f32_slice(g.get_uniform_location(program,"fog").as_ref(),&l.fog);
+                g.uniform_3_f32_slice(g.get_uniform_location(program,"sun").as_ref(),&SUN.to_array());
+                Ok(program)
+            };
+            let program = lit_program(VERT, FRAG)?;
             g.use_program(Some(program));
             let matrix = g.get_uniform_location(program, "vp").unwrap();
             let array = || -> Result<_> {
@@ -415,6 +463,7 @@ impl Renderer {
                     (2, 2, gl::UNSIGNED_SHORT, 20),
                     (3, 4, gl::UNSIGNED_BYTE, 24),
                     (4, 1, gl::FLOAT, 28),
+                    (5, 1, gl::FLOAT, 32),
                 ] {
                     g.enable_vertex_attrib_array(i);
                     g.vertex_attrib_pointer_f32(
@@ -519,11 +568,10 @@ impl Renderer {
                 );
             }
             let skin = {
-                let program = link(g, SKIN_VERT, SKIN_FRAG)?;
+                let program = lit_program(SKIN_VERT, SKIN_FRAG)?;
                 g.use_program(Some(program));
                 g.uniform_1_i32(g.get_uniform_location(program, "tiles").as_ref(), 0);
-                let sun = SUN;
-                g.uniform_3_f32(g.get_uniform_location(program, "sun").as_ref(), sun.x, sun.y, sun.z);
+
                 let vao = g.create_vertex_array().map_err(anyhow::Error::msg)?;
                 g.bind_vertex_array(Some(vao));
                 let buf = g.create_buffer().map_err(anyhow::Error::msg)?;
@@ -667,6 +715,7 @@ impl Renderer {
                 "Map upload failed ({err:#x}). OpenGL 4.2 with BPTC texture compression is required."
             );
             Ok(Arc::new(Self {
+                cameras: [program,skin.program].map(|p| g.get_uniform_location(p,"camera").unwrap()),
                 sprites,
                 skin,
                 smoke,
@@ -822,6 +871,7 @@ impl Renderer {
                 g.bind_texture(gl::TEXTURE_2D, Some(t));
             }
             g.use_program(Some(self.program));
+            g.uniform_3_f32_slice(Some(&self.cameras[0]),&v.eye.to_array());
             g.uniform_matrix_4_f32_slice(Some(&self.map_player_light), false, &player_light.to_cols_array());
             g.uniform_matrix_4_f32_slice(Some(&self.map_inv_vp), false, &v.vp.inverse().to_cols_array());
             if let Some(sky) = self.sky {
@@ -829,6 +879,7 @@ impl Renderer {
                 g.bind_texture(gl::TEXTURE_CUBE_MAP, Some(sky));
             }
             g.use_program(Some(self.skin.program));
+            g.uniform_3_f32_slice(Some(&self.cameras[1]),&v.eye.to_array());
             g.uniform_matrix_4_f32_slice(Some(&self.skin.static_light), false, &self.static_light.to_cols_array());
             g.uniform_matrix_4_f32_slice(Some(&self.skin.player_light), false, &player_light.to_cols_array());
         }

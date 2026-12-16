@@ -17,6 +17,7 @@ pub struct Vertex {
     pub light: [u16; 2],
     pub tint: [u8; 4],
     pub layer: f32,
+    pub detail: f32,
 }
 pub struct Batch {
     pub center: Vec3,
@@ -29,11 +30,54 @@ pub struct World {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
     pub batches: Vec<Batch>,
+    pub lighting: Lighting,
     pub colors: Vec<Vec<u8>>,
     pub indirect: Lightmap,
     pub sun: Lightmap,
     /// Dust II's sky: a BC6H cube map, level 0, six faces back to back (None if unreadable).
     pub sky: Option<Lightmap>,
+}
+#[derive(Debug)]
+pub struct Lighting {
+    pub exposure: f32,
+    pub white: f32,
+    pub fog: [f32; 4],
+}
+impl Lighting {
+    fn read(archive: &Archive, entities: Option<&Value>) -> Self {
+        let mut settings = Self { exposure: 1., white: 1.65, fog: [512., 9000., 1.3, 0.5] };
+        let Some(root) = entities else { return settings };
+        let number = |v: &Value, k: &str, fallback| {
+            v.get(k).and_then(Value::as_f64).map_or(fallback, |x| x as f32)
+        };
+        for e in array(root, "m_entityKeyValues") {
+            let Some(v) = e.get("keyValues3Data").and_then(|d| d.get("values")) else { continue };
+            if v.get("StartDisabled").and_then(Value::as_bool) == Some(true) { continue }
+            match v.get("classname").and_then(Value::as_str) {
+                Some("post_processing_volume") if v.get("master").and_then(Value::as_bool) == Some(true) => {
+                    // Fixed geometric mean avoids adapting to unrelated frames when seeking.
+                    if v.get("enableexposure").and_then(Value::as_bool) == Some(true) {
+                        settings.exposure = (number(v,"minexposure",1.) * number(v,"maxexposure",1.)).sqrt();
+                    }
+                    if let Some(path) = v.get("postprocessing").and_then(Value::as_str)
+                        && let Ok(post) = archive.kv(path)
+                        && post.get("m_bHasTonemapParams").and_then(Value::as_bool) == Some(true)
+                        && let Some(tone) = post.get("m_toneMapParams") {
+                        settings.exposure *= number(tone,"m_flExposureBias",0.).exp2();
+                        settings.white = number(tone,"m_flWhitePoint",settings.white).max(0.01);
+                    }
+                }
+                Some("env_cubemap_fog") => {
+                    for (dst,key) in settings.fog.iter_mut().zip(["cubemapfogstartdistance",
+                        "cubemapfogenddistance","cubemapfogfalloffexponent","cubemapfogmaxopacity"]) {
+                        *dst = number(v,key,*dst);
+                    }
+                }
+                _ => {}
+            }
+        }
+        settings
+    }
 }
 pub struct Lightmap {
     pub w: i32,
@@ -315,8 +359,9 @@ pub(crate) struct Surface {
     pub layer: f32,
     tint: Vec3,
     alpha: bool,
+    detail: f32,
 }
-pub(crate) fn surface(archive: &Archive, path: &str, textures: &mut Vec<String>) -> Result<Option<Surface>> {
+pub(crate) fn surface(archive: &Archive, path: &str, textures: &mut Vec<String>, map: bool) -> Result<Option<Surface>> {
     if path.starts_with("materials/tools/")
         || path.contains("blocklight")
         || path.contains("nodraw")
@@ -347,8 +392,18 @@ pub(crate) fn surface(archive: &Archive, path: &str, textures: &mut Vec<String>)
         textures.push(name.clone());
         textures.len() - 1
     });
+    let detail = m.textures.iter()
+        .find(|(k, _)| matches!(k.as_str(), "g_tLayer1NormalRoughness" | "g_tNormalRoughness" | "g_tNormal"))
+        .filter(|(_,name)| map && !name.starts_with("materials/default/"))
+        .map_or(-1., |(_, name)| {
+            textures.iter().position(|p| p == name).unwrap_or_else(|| {
+                textures.push(name.clone());
+                textures.len() - 1
+            }) as f32
+        });
     let color = |k| Vec4::from_array(m.vector(k).unwrap_or([1.; 4])).truncate();
     Ok(Some(Surface {
+        detail,
         layer: layer as f32,
         tint: color("g_vColorTint") * color("g_vLayer1Tint"),
         alpha: m.int("F_ALPHA_TEST") != 0 || m.shader.contains("foliage"),
@@ -435,6 +490,7 @@ impl Geometry {
                                 self.vertices.push(Vertex {
                                     xyz: pos.into(),
                                     uv: uv[i],
+                                    detail: s.detail,
                                     light,
                                     tint: [r, g, b, (shade * 240.) as u8],
                                     layer: if s.alpha { -1. - s.layer } else { s.layer },
@@ -514,7 +570,7 @@ impl World {
                 for draw in &mesh.primitives {
                     let path = &draw.material;
                     if !materials.contains_key(path) {
-                        let mat = surface(&a, path, &mut textures).unwrap_or_else(|e| {
+                        let mat = surface(&a, path, &mut textures, true).unwrap_or_else(|e| {
                             eprintln!("{path}: {e}");
                             None
                         });
@@ -528,6 +584,10 @@ impl World {
         ensure!(!indices.is_empty(), "No textured Dust II geometry decoded");
         let indirect = a.light("irradiance", PixelFormat::Bc6h)?;
         let sun = a.light("direct_light_shadows", PixelFormat::Bc7)?;
+        let lighting = Lighting::read(&a, data("vents_c").ok().as_ref());
+        let details: std::collections::HashSet<_> = materials.values().flatten()
+            .filter(|s| s.detail >= 0.).map(|s| s.detail as usize).collect();
+        eprintln!("{lighting:?}, {} normal maps", details.len());
         let models=crate::models::Assets::load(&a,&mut textures)?;
         let sky = a
             .kv("materials/skybox/sky_de_dust2.vmat")
@@ -541,7 +601,11 @@ impl World {
             .and_then(|path| a.cube(&path).map_err(|e| eprintln!("Sky: {e:#}")).ok());
         let colors = textures
             .par_iter()
-            .map(|n| a.color(n).with_context(|| n.clone()))
+            .enumerate()
+            .map(|(i,n)| match a.color(n) {
+                Err(_) if details.contains(&i) => Ok([128,128,255,255].repeat(SIDE*SIDE)),
+                result => result.with_context(|| n.clone()),
+            })
             .collect::<Result<Vec<_>>>()?;
         eprintln!(
             "{} vertices, {} triangles, {} batches, {} textures, {} lightmapped vertices in {:.2?}",
@@ -558,6 +622,7 @@ impl World {
             indices,
             batches,
             colors,
+            lighting,
             indirect,
             sun,
             sky,
