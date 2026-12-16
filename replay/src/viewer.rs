@@ -782,6 +782,10 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                             crate::impacts::append(&mut sprites,&self.impacts,&self.d,self.t,eye);
                             sprites
                         },
+                        desaturate: {
+                            let r = &self.d.rounds[self.d.round_at(self.t)];
+                            crate::render::freeze_grey(r.start as f32, r.live as f32, self.t)
+                        },
                         capture: self.bench.as_ref().filter(|s| s.len() % 90 == 60).and_then(|s| {
                             let dir = std::env::var_os("DUST_CAPTURE")?;
                             Some(std::path::Path::new(&dir).join(format!("frame{}.rgba", s.len())))

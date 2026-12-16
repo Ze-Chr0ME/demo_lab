@@ -1,6 +1,6 @@
 use crate::world::{Batch, SIDE, Vertex, World};
 use crate::models::{Draw, Library, SkinVertex};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use eframe::{
     egui, egui_glow,
     glow::{self as gl, HasContext},
@@ -456,6 +456,36 @@ pub struct SmokeVolume {
     pub age: f32,
     pub seed: f32,
 }
+const GREY_VERT: &str = r#"#version 330 core
+void main(){
+    gl_Position=vec4(vec2((gl_VertexID<<1)&2,gl_VertexID&2)*2.-1.,0.,1.);
+}"#;
+const GREY_FRAG: &str = r#"#version 330 core
+uniform sampler2D frame;
+uniform ivec2 origin;
+uniform float amount;
+out vec4 finalColor;
+void main(){
+    vec3 c=texelFetch(frame,ivec2(gl_FragCoord.xy)-origin,0).rgb;
+    // CS2's freeze-time look, fitted on display colours of the same cameras
+    // during and after freeze time: desaturated, slightly warm and darker.
+    vec3 g=mat3(0.536,0.263,0.250, 0.209,0.424,0.155, 0.263,0.277,0.510)*c-vec3(0.010,0.008,0.007);
+    finalColor=vec4(mix(c,clamp(g,0.,1.),amount),1.);
+}"#;
+/// How much CS2 desaturates the screen at tick `t` of a round that starts at
+/// `start` and goes live at `live` (freeze time).
+pub fn freeze_grey(start: f32, live: f32, t: f32) -> f32 {
+    if t >= start && t < live { FREEZE_GREY } else { 0. }
+}
+const FREEZE_GREY: f32 = 1.;
+/// Full-screen desaturation, used during freeze time.
+struct Grey {
+    program: gl::Program,
+    vao: gl::VertexArray,
+    origin: gl::UniformLocation,
+    amount: gl::UniformLocation,
+    frame: std::sync::Mutex<Option<(gl::Texture, i32, i32)>>,
+}
 struct Smoke {
     program: gl::Program,
     vao: gl::VertexArray,
@@ -483,6 +513,7 @@ struct Shadow {
     size: i32,
 }
 pub struct Renderer {
+    grey: Grey,
     sprites: Sprites,
     skin: Skin,
     smoke: Smoke,
@@ -521,6 +552,8 @@ pub struct View {
     pub capture: Option<std::path::PathBuf>,
     pub smokes: Vec<SmokeVolume>,
     pub sprites: Vec<Sprite>,
+    /// Screen desaturation (0-1), e.g. during freeze time.
+    pub desaturate: f32,
 }
 
 fn planes(m: Mat4) -> [Vec4; 6] {
@@ -722,6 +755,18 @@ impl Renderer {
                     vao,
                 }
             };
+            let grey = {
+                let program = link(g, GREY_VERT, GREY_FRAG)?;
+                g.use_program(Some(program));
+                g.uniform_1_i32(g.get_uniform_location(program, "frame").as_ref(), 7);
+                Grey {
+                    vao: g.create_vertex_array().map_err(anyhow::Error::msg)?,
+                    origin: g.get_uniform_location(program, "origin").context("origin")?,
+                    amount: g.get_uniform_location(program, "amount").context("amount")?,
+                    frame: Default::default(),
+                    program,
+                }
+            };
             let smoke = {
                 let program = link(g, SMOKE_VERT, SMOKE_FRAG)?;
                 g.use_program(Some(program));
@@ -854,6 +899,7 @@ impl Renderer {
                 "Map upload failed ({err:#x}). OpenGL 4.2 with BPTC texture compression is required."
             );
             Ok(Arc::new(Self {
+                grey,
                 cameras: [program,skin.program].map(|p| g.get_uniform_location(p,"camera").unwrap()),
                 sprites,
                 skin,
@@ -991,6 +1037,39 @@ impl Renderer {
             g.disable(gl::BLEND);
         }
     }
+    /// Copies the 3D view and redraws it with less saturation (before the HUD).
+    unsafe fn desaturate(&self, g: &gl::Context, amount: f32) {
+        unsafe {
+            let mut vp = [0i32; 4];
+            g.get_parameter_i32_slice(gl::VIEWPORT, &mut vp);
+            let mut frame = self.grey.frame.lock().unwrap_or_else(|e| e.into_inner());
+            g.active_texture(gl::TEXTURE7);
+            match *frame {
+                Some((t, w, h)) if (w, h) == (vp[2], vp[3]) => g.bind_texture(gl::TEXTURE_2D, Some(t)),
+                _ => {
+                    if let Some((t, ..)) = frame.take() {
+                        g.delete_texture(t);
+                    }
+                    let Ok(t) = g.create_texture() else { return };
+                    g.bind_texture(gl::TEXTURE_2D, Some(t));
+                    g.tex_image_2d(gl::TEXTURE_2D, 0, gl::RGBA8 as i32, vp[2], vp[3], 0, gl::RGBA, gl::UNSIGNED_BYTE, None);
+                    for p in [gl::TEXTURE_MIN_FILTER, gl::TEXTURE_MAG_FILTER] {
+                        g.tex_parameter_i32(gl::TEXTURE_2D, p, gl::NEAREST as i32);
+                    }
+                    *frame = Some((t, vp[2], vp[3]));
+                }
+            }
+            g.copy_tex_sub_image_2d(gl::TEXTURE_2D, 0, 0, 0, vp[0], vp[1], vp[2], vp[3]);
+            g.use_program(Some(self.grey.program));
+            g.uniform_2_i32(Some(&self.grey.origin), vp[0], vp[1]);
+            g.uniform_1_f32(Some(&self.grey.amount), amount.clamp(0., 1.));
+            g.bind_vertex_array(Some(self.grey.vao));
+            g.disable(gl::DEPTH_TEST);
+            g.disable(gl::BLEND);
+            g.draw_arrays(gl::TRIANGLES, 0, 3);
+            g.enable(gl::DEPTH_TEST);
+        }
+    }
     fn draw(&self, g: &gl::Context, fbo: Option<gl::Framebuffer>, v: &View) {
         let forward = v.vp.row(3).truncate();
         let ahead = (forward.truncate().normalize_or_zero() * 500.).extend(0.);
@@ -1105,6 +1184,9 @@ impl Renderer {
                     }
                 }
                 g.disable(gl::CULL_FACE);
+            }
+            if v.desaturate > 0. {
+                self.desaturate(g, v.desaturate);
             }
             if let Some(path) = &v.capture {
                 let mut vp = [0i32; 4];
