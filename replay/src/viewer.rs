@@ -36,6 +36,7 @@ pub struct Viewer {
     last: Instant,
     full: bool,
     clean: bool,
+    transport: bool,
     auto: bool,
     rate: f32,
     bench: Option<Vec<f32>>,
@@ -68,6 +69,7 @@ impl Viewer {
             last: Instant::now(),
             full: false,
             clean: false,
+            transport: true,
             auto: true,
             rate: 0.,
             bench: bench.then(Vec::new),
@@ -115,6 +117,9 @@ impl Viewer {
         }
         if key(Key::H) {
             self.clean = !self.clean
+        }
+        if key(Key::F2) && ctx.input(|i| i.modifiers.shift) {
+            self.transport = !self.transport;
         }
         if key(Key::F11) || (self.full && key(Key::Escape)) {
             self.full = !self.full;
@@ -370,7 +375,7 @@ impl Viewer {
 ↑ ↓   Round   ·   [ ]   Prev / next alive   ·   Tab   Scoreboard
 1–0   Player   ·   F   Free camera
 Click a red tick to watch a kill
-H   Cinema   ·   F11   Fullscreen";
+Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
         ui.horizontal(|ui| {
             ui.add_space(6.);
             ui.spacing_mut().item_spacing.x = 2.;
@@ -461,7 +466,7 @@ H   Cinema   ·   F11   Fullscreen";
             crate::sound::stop();
         }
         self.keys(ctx, dt.min(0.05));
-        let open = !self.clean && self.controls(ctx);
+        let open = !self.clean && self.transport && self.controls(ctx);
         self.t = self.t.clamp(self.d.rounds[0].start as f32, self.d.end());
         if self.t >= self.d.end() {
             self.playing = false
@@ -587,6 +592,7 @@ H   Cinema   ·   F11   Fullscreen";
                         light: [0; 2],
                         tint: [0; 4],
                         layer: -2000.,
+                        detail: -1.,
                     });
                 }
                 renderer.paint(
@@ -743,6 +749,17 @@ mod tests {
         };
         let ctx = egui::Context::default();
         let _ = ctx.run(raw, |c| v.keys(c, 0.01));
+    }
+    #[test]
+    fn playback_panel_is_independent_of_cinema() {
+        let mut v = fixture();
+        press(&mut v, Key::F2, false);
+        assert!(v.transport);
+        press(&mut v, Key::F2, true);
+        assert!(!v.transport && !v.clean);
+        press(&mut v, Key::H, false);
+        press(&mut v, Key::H, false);
+        assert!(!v.transport && !v.clean);
     }
     #[test]
     fn start_at_tick_and_player() {
