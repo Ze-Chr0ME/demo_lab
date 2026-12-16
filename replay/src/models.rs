@@ -467,7 +467,7 @@ impl Library{
             }
             if !first && Some(i)!=observed{
                 // CS2 X-ray edge colors measured at the silhouette (1600x900 reference frames).
-                let glow=if p.ct{[0.745,0.898,0.996]}else{[0.96,0.878,0.45]};
+                let glow=if p.ct{[0.745,0.898,0.996]}else{[1.,0.89,0.56]};
                 let n=draws.len();
                 for d in &mut draws[n-1-item.is_some() as usize..]{d.glow=Some(glow);}
             }

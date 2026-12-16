@@ -1,7 +1,8 @@
 //! CS2 spectator X-ray: every living player gets a soft team-colored glow around its
 //! silhouette, drawn through walls, and the parts hidden behind the map are darkened.
 //! Measured on CS2 frames at 1600x900: the glow peaks at the silhouette edge and fades
-//! out over about 14 px; hidden body parts are about 35 % darker than the wall in front.
+//! out over about 10 px (he_molly 2196: 240, 212, 175, 148, 130, 121 every 2 px over a
+//! 110 wall); hidden body parts are about 35 % darker than the wall in front.
 use crate::models::Draw;
 use anyhow::{Result, ensure};
 use eframe::glow::{self as gl, HasContext};
@@ -38,12 +39,14 @@ void main(){
 const BLUR: &str = r#"#version 330 core
 uniform sampler2D src;
 uniform vec2 step;
-uniform float w[13];
+uniform float w[TAPS];
+uniform float off[TAPS];
 out vec4 o;
 void main(){
     vec2 uv=gl_FragCoord.xy/vec2(textureSize(src,0));
     vec4 s=texture(src,uv)*w[0];
-    for(int i=1;i<13;i++) s+=(texture(src,uv+step*float(i))+texture(src,uv-step*float(i)))*w[i];
+    // Linear filtering reads two texels per tap.
+    for(int i=1;i<TAPS;i++) s+=(texture(src,uv+step*off[i])+texture(src,uv-step*off[i]))*w[i];
     o=s;
 }"#;
 const COMPOSITE: &str = r#"#version 330 core
@@ -57,7 +60,7 @@ void main(){
     vec4 b=texture(blurred,local/size);
     bool inside=dot(texelFetch(mask,ivec2(local),0).rgb,vec3(1))>0.;
     if(inside || b.a<0.004) discard;
-    o=vec4(b.rgb/b.a,clamp(b.a*2.1,0.,1.));
+    o=vec4(b.rgb/b.a,clamp(b.a*1.8,0.,1.));
 }"#;
 
 struct Targets {
@@ -72,7 +75,7 @@ pub struct Glow {
     blur: gl::Program,
     composite: gl::Program,
     empty: gl::VertexArray,
-    u: [gl::UniformLocation; 6],
+    u: [gl::UniformLocation; 8],
     targets: Mutex<Option<Targets>>,
 }
 
@@ -93,14 +96,20 @@ fn link(g: &gl::Context, vert: &str, frag: &str) -> Result<gl::Program> {
     }
 }
 
-/// Gaussian weights for the half-resolution blur (sigma 3.5 half-res texels).
-fn weights() -> [f32; 13] {
-    let mut w = [0.; 13];
-    for (i, x) in w.iter_mut().enumerate() {
-        *x = (-(i as f32).powi(2) / (2. * 3.5f32.powi(2))).exp();
+/// Blur taps per side, the center included: texels 1..=10 read in linear-filtered pairs.
+const TAPS: usize = 6;
+/// Gaussian weights and texel offsets for the half-resolution blur (sigma 3 half-res
+/// texels, 6 px at full resolution, as the CS2 falloff).
+fn weights() -> ([f32; TAPS], [f32; TAPS]) {
+    let g = |i: usize| (-(i as f32).powi(2) / (2. * 3f32.powi(2))).exp();
+    let (mut w, mut off) = ([g(0); TAPS], [0.; TAPS]);
+    for k in 1..TAPS {
+        let (a, b) = (2 * k - 1, 2 * k);
+        w[k] = g(a) + g(b);
+        off[k] = (a as f32 * g(a) + b as f32 * g(b)) / w[k];
     }
     let sum = w[0] + 2. * w[1..].iter().sum::<f32>();
-    w.map(|x| x / sum)
+    (w.map(|x| x / sum), off)
 }
 
 impl Glow {
@@ -114,10 +123,14 @@ impl Glow {
             let down = link(g, QUAD, DOWN)?;
             g.use_program(Some(down));
             g.uniform_1_i32(g.get_uniform_location(down, "mask").as_ref(), 7);
-            let blur = link(g, QUAD, BLUR)?;
+            let blur = link(g, QUAD, &BLUR.replace("TAPS", &TAPS.to_string()))?;
             g.use_program(Some(blur));
             g.uniform_1_i32(g.get_uniform_location(blur, "src").as_ref(), 7);
-            g.uniform_1_f32_slice(g.get_uniform_location(blur, "w[0]").or_else(|| g.get_uniform_location(blur, "w")).as_ref(), &weights());
+            let (w, off) = weights();
+            for (name, v) in [("w", w), ("off", off)] {
+                let at = g.get_uniform_location(blur, &format!("{name}[0]")).or_else(|| g.get_uniform_location(blur, name));
+                g.uniform_1_f32_slice(at.as_ref(), &v);
+            }
             let composite = link(g, QUAD, COMPOSITE)?;
             g.use_program(Some(composite));
             g.uniform_1_i32(g.get_uniform_location(composite, "blurred").as_ref(), 7);
@@ -125,7 +138,7 @@ impl Glow {
             g.use_program(None);
             let at = |p, n| g.get_uniform_location(p, n).unwrap();
             Ok(Self {
-                u: [at(models, "vp"), at(models, "bones[0]"), at(models, "mode"), at(models, "color"), at(models, "origin"), at(blur, "step")],
+                u: [at(models, "vp"), at(models, "bones[0]"), at(models, "mode"), at(models, "color"), at(models, "origin"), at(blur, "step"), at(composite, "origin"), at(composite, "size")],
                 empty: g.create_vertex_array().map_err(anyhow::Error::msg)?,
                 targets: Mutex::new(None),
                 models,
@@ -273,8 +286,8 @@ impl Glow {
             g.active_texture(gl::TEXTURE8);
             g.bind_texture(gl::TEXTURE_2D, Some(t.mask.1));
             g.use_program(Some(self.composite));
-            g.uniform_2_i32(g.get_uniform_location(self.composite, "origin").as_ref(), x, y);
-            g.uniform_2_f32(g.get_uniform_location(self.composite, "size").as_ref(), w as f32, h as f32);
+            g.uniform_2_i32(Some(&self.u[6]), x, y);
+            g.uniform_2_f32(Some(&self.u[7]), w as f32, h as f32);
             g.enable(gl::BLEND);
             g.blend_func(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
             g.draw_arrays(gl::TRIANGLES, 0, 3);
@@ -315,7 +328,8 @@ fn bounds(vp: Mat4, draws: &[Draw], w: i32, h: i32) -> Option<[i32; 4]> {
 mod tests {
     #[test]
     fn blur_weights_are_normalized() {
-        let w = super::weights();
+        let (w, off) = super::weights();
         assert!((w[0] + 2. * w[1..].iter().sum::<f32>() - 1.).abs() < 1e-5);
+        assert!(off.windows(2).all(|p| p[0] < p[1]) && off[super::TAPS - 1] < 10.);
     }
 }
