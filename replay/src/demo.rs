@@ -59,6 +59,9 @@ pub struct Track {
     pub id: u64,
     pub name: String,
     pub poses: Vec<Pose>,
+    /// Equipped glove item definition per side (T, CT), 0 for the agent's default gloves.
+    #[serde(default)]
+    pub gloves: [u16; 2],
 }
 impl Track {
     pub fn at(&self, t: f32) -> Option<Pose> {
@@ -273,7 +276,7 @@ impl Demo {
             use std::hash::{DefaultHasher, Hash, Hasher};
             let mut h = DefaultHasher::new();
             (path.canonicalize().ok(), meta.len(), meta.modified().ok()).hash(&mut h);
-            d.cache_dir().join(format!("v12-{:016x}.bin", h.finish()))
+            d.cache_dir().join(format!("v13-{:016x}.bin", h.finish()))
         });
         if let Some(file) = &cache
             && let Ok(raw) = fs::read(file)
@@ -478,6 +481,7 @@ impl Demo {
                         id,
                         name,
                         poses: vec![],
+                        gloves: [0; 2],
                     })
                     .poses
                     .append(&mut rows);
@@ -663,6 +667,7 @@ mod tests {
         Track {
             id: 1,
             name: String::new(),
+            gloves: [0; 2],
             poses: vec![
                 Pose {
                     tick: 120,

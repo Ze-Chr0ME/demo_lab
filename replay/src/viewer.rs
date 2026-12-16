@@ -946,6 +946,7 @@ mod tests {
             .map(|id| Track {
                 id,
                 name: id.to_string(),
+                gloves: [0; 2],
                 poses: vec![Pose {
                     tick: 120,
                     eye: 64.,

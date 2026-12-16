@@ -86,7 +86,9 @@ impl Mesh{
         Draw{first:self.first,count:self.count,matrices,view,glow:None,center:base.w_axis.truncate(),radius}
     }
 }
-struct Agent{body:Mesh,hands:Mesh}
+/// `hands`: the agent's default first-person gloves and sleeves. `sleeves` alone, worn with
+/// equipped econ gloves, whose viewmodel mesh brings its own forearms (CS2 draws both).
+struct Agent{body:Mesh,hands:Mesh,sleeves:Option<Mesh>}
 struct SoundMarker {
     seconds: f32,
     event: String,
@@ -151,7 +153,7 @@ impl Skeleton{
 }
 pub struct Assets {pub buffers:Buffers,pub library:Library}
 pub struct Library {
-    world:Skeleton,view:Skeleton,agents:[Agent;2],custom:HashMap<u16,std::sync::Arc<Agent>>,movement:Vec<Locomotion>,items:HashMap<String,Item>,
+    world:Skeleton,view:Skeleton,agents:[Agent;2],custom:HashMap<u16,std::sync::Arc<Agent>>,gloves:HashMap<u16,Mesh>,movement:Vec<Locomotion>,items:HashMap<String,Item>,
     /// CS2's shared world-model death clips; bodies hold the last frame until round end.
     deaths:Vec<Clip>,
 }
@@ -187,6 +189,13 @@ fn item_graph(group:&str,kind:&str,id:&str)->String{
 // Valve splits the item catalog across multiple "items" sections. Read only
 // top-level item IDs with a model_player field pointing at an installed agent.
 fn agent_paths(catalog: &str) -> HashMap<u16, &str> {
+    model_paths(catalog, |path| path.starts_with("agents/models/tm_") || path.starts_with("agents/models/ctm_"))
+}
+/// Glove item definitions (econ "hands" items) to their arm models.
+fn glove_paths(catalog: &str) -> HashMap<u16, &str> {
+    model_paths(catalog, |path| path.starts_with("agents/models/shared/arms/glove_"))
+}
+fn model_paths(catalog: &str, accept: impl Fn(&str) -> bool) -> HashMap<u16, &str> {
     let mut paths = HashMap::new();
     let mut id = None;
     for line in catalog.lines() {
@@ -194,7 +203,7 @@ fn agent_paths(catalog: &str) -> HashMap<u16, &str> {
         let Some(key) = tokens.next() else { continue };
         match tokens.next() {
             None => id = key.parse::<u16>().ok(),
-            Some(path) if key == "model_player" && (path.starts_with("agents/models/tm_") || path.starts_with("agents/models/ctm_")) => {
+            Some(path) if key == "model_player" && accept(path) => {
                 if let Some(def) = id.take() { paths.insert(def, path); }
             }
             _ => {}
@@ -256,12 +265,14 @@ impl Assets{
             let model=agent_model(a.read(path)?)?;
             let body=buffers.append(a,&model,Some(&world.rig),textures,|s|s.starts_with("thirdperson_"))?;
             let hands=buffers.append(a,&model,Some(&view.rig),textures,|s|s.starts_with("firstperson_"))?;
-            Ok(Agent{body,hands})
+            let sleeves=buffers.append(a,&model,Some(&view.rig),textures,|s|s=="firstperson_sleeves").ok();
+            Ok(Agent{body,hands,sleeves})
         };
         let agents=[agent("agents/models/tm_phoenix/tm_phoenix.vmdl")?,
                     agent("agents/models/ctm_sas/ctm_sas.vmdl")?];
         // The GL map and its immutable buffers are shared across demo opens.
         let mut custom = HashMap::new();
+        let mut gloves = HashMap::new();
         if let Ok(bytes) = a.pak.read_file(&a.src,"scripts/items/items_game.txt") {
             let catalog = String::from_utf8_lossy(&bytes);
             let mut unique = HashMap::new();
@@ -280,8 +291,21 @@ impl Assets{
                     Err(e) => eprintln!("Agent {id} ({path}) unavailable: {e}"),
                 }
             }
+            // Equipped gloves replace the agent's default first-person gloves. The default
+            // T and CT gloves (5028, 5029) keep each agent's own.
+            for (id,path) in glove_paths(&catalog) {
+                if matches!(id,5028|5029) { continue }
+                let mut load=||->Result<Mesh>{
+                    let model=agent_model(a.read(path)?)?;
+                    buffers.append(a,&model,Some(&view.rig),textures,|s|s=="viewmodel")
+                };
+                match load() {
+                    Ok(mesh) => {gloves.insert(id,mesh);}
+                    Err(e) => eprintln!("Gloves {id} ({path}) unavailable: {e}"),
+                }
+            }
         }
-        eprintln!("Loaded {} custom agents",custom.len());
+        eprintln!("Loaded {} custom agents, {} gloves",custom.len(),gloves.len());
         let main=a.kv("animation/graphs/worldmodel/worldmodel.vnmgraph")?;
         let base=strings(&main,"m_resources");
         let mut items=HashMap::new();
@@ -339,7 +363,7 @@ impl Assets{
             a.kv(&path).and_then(|v|Clip::parse(&v,world.rig.names.len())).map_err(|e|eprintln!("Skipping {path}: {e:#}")).ok()
         }).collect::<Vec<_>>();
         eprintln!("{} death clips",deaths.len());
-        Ok(Assets{buffers,library:Library{world,view,agents,custom,movement,items,deaths}})
+        Ok(Assets{buffers,library:Library{world,view,agents,custom,gloves,movement,items,deaths}})
     }
 }
 impl Library{
@@ -404,7 +428,14 @@ impl Library{
                 }
                 globals=skel.rig.global(&pose);
                 base=Mat4::IDENTITY;
-                draws.push(agent.hands.draw(base,&globals,true));
+                let gloves=d.tracks[i].gloves[p.ct as usize];
+                match (self.gloves.get(&gloves),&agent.sleeves){
+                    (Some(g),Some(sleeves))=>{
+                        draws.push(sleeves.draw(base,&globals,true));
+                        draws.push(g.draw(base,&globals,true));
+                    }
+                    _=>draws.push(agent.hands.draw(base,&globals,true)),
+                }
             }else{
                 let yaw=p.yaw.to_radians();
                 let speed=Vec2::from_angle(-yaw).rotate(Vec2::from(p.velocity));
