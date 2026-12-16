@@ -99,7 +99,9 @@ deaths, the C4, smoke and fire. The ammo counter uses recorded post-shot magazin
 Before the first shot and after a reload it assumes a full magazine, so partial pickups can
 read high. The kill feed uses Panorama icons for weapons, headshots, wallbangs, noscopes,
 through-smoke kills, blinded attackers and flash assists. Tab shows K/A/D, ADR, headshot
-percentage, money and equipment. Text uses the bundled Noto Sans Bold.
+percentage, money and equipment. ADR counts enemy health actually lost, excluding
+overkill and friendly damage. Its denominator advances when the next round goes live.
+Text uses the bundled Noto Sans Bold.
 
 **Audio.** The viewer resolves installed sound events for shots, distant variants, surface-specific footsteps,
 jumps, landings, hits, deaths, grenade bounces and detonations, planting, defusing, explosions

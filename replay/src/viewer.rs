@@ -10,6 +10,8 @@ use eframe::egui::{
 use glam::{Mat4, Vec3};
 #[path = "hud.rs"]
 mod hud;
+#[path = "stats.rs"]
+mod stats;
 pub use hud::init as init_hud;
 use std::{sync::Arc, time::Instant};
 
@@ -44,6 +46,7 @@ pub struct Viewer {
     cues: Vec<crate::sound::Cue>,
     hud_ready: bool,
     textures: hud::Textures,
+    scores: stats::History,
     impacts: Vec<crate::impacts::Impact>,
 }
 impl Viewer {
@@ -59,6 +62,7 @@ impl Viewer {
             impacts: vec![],
             hud_ready: false,
             textures: hud::Textures::default(),
+            scores: stats::History::new(&d),
             cues,
             d,
             t,
@@ -837,6 +841,38 @@ mod tests {
         let ctx = egui::Context::default();
         let _ = ctx.run(raw, |c| v.keys(c, 0.01));
     }
+    #[test]
+    fn scoreboard_caps_same_tick_hits_and_tracks_sides_across_seeks() {
+        let mut d = fixture().d;
+        for tr in &mut d.tracks {
+            tr.poses = vec![
+                Pose { tick: 120, hp: 100, ct: tr.id == 2, ..Pose::default() },
+                Pose { tick: 220, hp: 100, ct: tr.id != 2, ..Pose::default() },
+            ];
+        }
+        d.hurts = vec![
+            (121, 2, 2, 15, false), // self
+            (122, 2, 3, 30, false),
+            (122, 2, 1, 200, true), // 55 health left
+            (124, 3, 1, 100, false), // teammate
+            (221, 2, 1, 140, false), // fresh health after switching sides
+        ];
+        d.kills.push(crate::demo::Kill {
+            tick: 122, killer: 1, victim: 2, item: String::new(), head: true, assister: 3,
+            flash_assist: false, noscope: false, wallbang: false, smoke: false,
+        });
+        let scores = stats::History::new(&d);
+        assert_eq!(scores.at(1, 221).damage, 155);
+        assert_eq!(scores.at(1, 121), stats::Score::default());
+        assert_eq!(scores.at(1, 124), stats::Score {
+            kills: 1, headshots: 1, damage: 55, ..Default::default()
+        });
+        assert_eq!(scores.at(3, 122).assists, 1);
+        assert_eq!(scores.at(3, 122).damage, 30);
+        assert_eq!(scores.at(2, 122).deaths, 1);
+        assert_eq!(scores.at(2, 122).damage, 0);
+    }
+
     #[test]
     fn smoke_wake_and_blast_recover_on_seek() {
         let mut d = fixture().d;

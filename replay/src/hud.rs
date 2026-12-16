@@ -508,25 +508,13 @@ impl Viewer {
             }
             y += 20. * s;
             let mut team: Vec<_> = d.tracks.iter().zip(poses).filter(|(_, q)| q.is_some_and(|q| q.ct == ct)).collect();
-            let stats = |id: u64| {
-                let ks = d.kills.iter().take_while(|k| k.tick <= tick);
-                let (mut k, mut dth, mut hs, mut a) = (0, 0, 0, 0);
-                for x in ks {
-                    a += (x.assister == id) as i32;
-                    if x.killer == id && x.victim != id {
-                        k += 1;
-                        hs += x.head as i32;
-                    }
-                    if x.victim == id {
-                        dth += 1;
-                    }
-                }
-                (k, dth, if k > 0 { hs * 100 / k } else { 0 }, a)
-            };
-            team.sort_by_key(|(t, _)| std::cmp::Reverse(stats(t.id).0));
+            team.sort_by_key(|(t, _)| std::cmp::Reverse(self.scores.at(t.id, tick).kills));
+            let played = d.rounds.partition_point(|r| r.live <= tick).max(1) as u32;
             for (t, q) in team {
                 let q = q.unwrap();
-                let (k, dth, hs, a) = stats(t.id);
+                let score = self.scores.at(t.id, tick);
+                let (k, dth, a) = (score.kills, score.deaths, score.assists);
+                let hs = score.headshots * 100 / k.max(1);
                 let row = Rect::from_min_size(pos2(board.left() + 12. * s, y), vec2(board.width() - 24. * s, row_h - 3. * s));
                 let me = self.free.is_none() && d.tracks[self.player].id == t.id;
                 paint.rect_filled(row, 2., if me { col.gamma_multiply(0.35) } else { Color::from_white_alpha(8) });
@@ -540,9 +528,7 @@ impl Viewer {
                 text(ui, pos2(cols[2], c), Align2::LEFT_CENTER, k, 16. * s, dim);
                 text(ui, pos2(cols[3], c), Align2::LEFT_CENTER, a, 16. * s, dim);
                 text(ui, pos2(cols[4], c), Align2::LEFT_CENTER, dth, 16. * s, dim);
-                let played = (d.round_at(self.t) + 1) as i32;
-                let dmg: i32 = d.hurts.iter().take_while(|h| h.0 <= tick).filter(|h| h.2 == t.id && h.1 != t.id).map(|h| h.3 as i32).sum();
-                text(ui, pos2(cols[5], c), Align2::LEFT_CENTER, dmg / played.max(1), 15. * s, dim);
+                text(ui, pos2(cols[5], c), Align2::LEFT_CENTER, score.damage / played, 15. * s, dim);
                 text(ui, pos2(cols[6], c), Align2::LEFT_CENTER, format!("{hs}%"), 15. * s, dim);
                 let mut x = cols[7];
                 for item in [q.primary, q.secondary] {
