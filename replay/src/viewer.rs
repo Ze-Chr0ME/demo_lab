@@ -549,8 +549,10 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
         if let Some(cap) = self.cap {
             let wait = 1. / cap - self.last.elapsed().as_secs_f32();
             if wait > 0. {
+                // Measure the real sleep: Windows often oversleeps, and that must not count as work.
+                let before = Instant::now();
                 std::thread::sleep(std::time::Duration::from_secs_f32(wait));
-                self.slept = wait;
+                self.slept = before.elapsed().as_secs_f32();
             }
         }
         hud::setup(ctx, &mut self.hud_ready, &mut self.textures);
