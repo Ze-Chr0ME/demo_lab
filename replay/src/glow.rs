@@ -1,5 +1,7 @@
-//! CS2 spectator X-ray: every living player gets a soft team-colored glow around its
-//! silhouette, drawn through walls, and the parts hidden behind the map are darkened.
+//! CS2 spectator X-ray: the parts of living players hidden behind the map are darkened
+//! and get a soft team-colored glow around them, drawn through walls. Visible parts get
+//! none (sm4 13240: gurt in the open has no glow; he_molly 2196: chpf_the_king behind a
+//! wall glows all around).
 //! Measured on CS2 frames at 1600x900: the glow peaks at the silhouette edge and fades
 //! out over about 10 px (he_molly 2196: 240, 212, 175, 148, 130, 121 every 2 px over a
 //! 110 wall); hidden body parts are about 35 % darker than the wall in front.
@@ -15,13 +17,15 @@ in vec3 n;
 in vec3 world;
 uniform sampler2DArray tiles;
 uniform sampler2D depth;
+uniform sampler2D scene;
 uniform int mode;
 uniform vec3 color;
 uniform ivec2 origin;
 out vec4 o;
 void main(){
     if(texcoord.z<0. && texture(tiles,vec3(texcoord.xy,-1.-texcoord.z)).a<0.44) discard;
-    if(mode==0){ o=vec4(color,1.); return; }
+    // Mask: the team color where the body is behind the scene, black where it shows.
+    if(mode==0){ o=vec4(gl_FragCoord.z>texelFetch(scene,ivec2(gl_FragCoord.xy),0).r+1e-6?color:vec3(0),1.); return; }
     // Only the nearest player surface: a body never darkens itself.
     if(gl_FragCoord.z>texelFetch(depth,ivec2(gl_FragCoord.xy)-origin,0).r+1e-6) discard;
     o=vec4(vec3(0.64),1.);
@@ -51,22 +55,24 @@ void main(){
 }"#;
 const COMPOSITE: &str = r#"#version 330 core
 uniform sampler2D blurred;
-uniform sampler2D mask;
+uniform sampler2D body;
 uniform ivec2 origin;
 uniform vec2 size;
 out vec4 o;
 void main(){
     vec2 local=gl_FragCoord.xy-vec2(origin);
     vec4 b=texture(blurred,local/size);
-    bool inside=dot(texelFetch(mask,ivec2(local),0).rgb,vec3(1))>0.;
+    bool inside=texelFetch(body,ivec2(local),0).r<1.;
     if(inside || b.a<0.004) discard;
     o=vec4(b.rgb/b.a,clamp(b.a*1.8,0.,1.));
 }"#;
 
 struct Targets {
     size: (i32, i32),
-    /// Team color and depth of the nearest player surface per pixel.
+    /// Team color (black where visible) and depth of the nearest player surface per pixel.
     mask: (gl::Framebuffer, gl::Texture, gl::Texture),
+    /// Copy of the scene depth.
+    scene: gl::Texture,
     half: [(gl::Framebuffer, gl::Texture); 2],
 }
 pub struct Glow {
@@ -119,6 +125,7 @@ impl Glow {
             g.use_program(Some(models));
             g.uniform_1_i32(g.get_uniform_location(models, "tiles").as_ref(), 0);
             g.uniform_1_i32(g.get_uniform_location(models, "depth").as_ref(), 7);
+            g.uniform_1_i32(g.get_uniform_location(models, "scene").as_ref(), 9);
             g.uniform_matrix_4_f32_slice(g.get_uniform_location(models, "model").as_ref(), false, &Mat4::IDENTITY.to_cols_array());
             let down = link(g, QUAD, DOWN)?;
             g.use_program(Some(down));
@@ -134,7 +141,7 @@ impl Glow {
             let composite = link(g, QUAD, COMPOSITE)?;
             g.use_program(Some(composite));
             g.uniform_1_i32(g.get_uniform_location(composite, "blurred").as_ref(), 7);
-            g.uniform_1_i32(g.get_uniform_location(composite, "mask").as_ref(), 8);
+            g.uniform_1_i32(g.get_uniform_location(composite, "body").as_ref(), 8);
             g.use_program(None);
             let at = |p, n| g.get_uniform_location(p, n).unwrap();
             Ok(Self {
@@ -164,17 +171,23 @@ impl Glow {
                 (f, t)
             };
             let (fbo, color) = texture(w, h, gl::RGBA8, gl::NEAREST);
-            let depth = g.create_texture().unwrap();
-            g.bind_texture(gl::TEXTURE_2D, Some(depth));
-            g.tex_image_2d(gl::TEXTURE_2D, 0, gl::DEPTH_COMPONENT24 as i32, w, h, 0, gl::DEPTH_COMPONENT, gl::UNSIGNED_INT, None);
-            for (k, v) in [(gl::TEXTURE_MIN_FILTER, gl::NEAREST), (gl::TEXTURE_MAG_FILTER, gl::NEAREST)] {
-                g.tex_parameter_i32(gl::TEXTURE_2D, k, v as i32);
-            }
+            let depth_texture = || {
+                let t = g.create_texture().unwrap();
+                g.bind_texture(gl::TEXTURE_2D, Some(t));
+                g.tex_image_2d(gl::TEXTURE_2D, 0, gl::DEPTH_COMPONENT24 as i32, w, h, 0, gl::DEPTH_COMPONENT, gl::UNSIGNED_INT, None);
+                for (k, v) in [(gl::TEXTURE_MIN_FILTER, gl::NEAREST), (gl::TEXTURE_MAG_FILTER, gl::NEAREST)] {
+                    g.tex_parameter_i32(gl::TEXTURE_2D, k, v as i32);
+                }
+                t
+            };
+            let depth = depth_texture();
             g.framebuffer_texture_2d(gl::FRAMEBUFFER, gl::DEPTH_ATTACHMENT, gl::TEXTURE_2D, Some(depth), 0);
+            let scene = depth_texture();
             let (hw, hh) = ((w + 1) / 2, (h + 1) / 2);
             Targets {
                 size: (w, h),
                 mask: (fbo, color, depth),
+                scene,
                 half: [texture(hw, hh, gl::RGBA16F, gl::LINEAR), texture(hw, hh, gl::RGBA16F, gl::LINEAR)],
             }
         }
@@ -201,12 +214,19 @@ impl Glow {
                 g.delete_framebuffer(t.mask.0);
                 g.delete_texture(t.mask.1);
                 g.delete_texture(t.mask.2);
+                g.delete_texture(t.scene);
                 for (f, tex) in t.half {
                     g.delete_framebuffer(f);
                     g.delete_texture(tex);
                 }
             }
             let t = guard.get_or_insert_with(|| Self::targets(g, w, h));
+            // 0. The scene depth, to tell hidden body parts from visible ones.
+            g.bind_framebuffer(gl::READ_FRAMEBUFFER, fbo);
+            g.active_texture(gl::TEXTURE9);
+            g.bind_texture(gl::TEXTURE_2D, Some(t.scene));
+            g.copy_tex_sub_image_2d(gl::TEXTURE_2D, 0, 0, 0, x, y, w, h);
+            g.active_texture(gl::TEXTURE0);
             // 1. Nearest player surface per pixel: team color and depth.
             g.bind_framebuffer(gl::FRAMEBUFFER, Some(t.mask.0));
             g.viewport(0, 0, w, h);
@@ -284,7 +304,7 @@ impl Glow {
             g.scissor(x + x0, y + y0, x1 - x0, y1 - y0);
             g.bind_texture(gl::TEXTURE_2D, Some(t.half[0].1));
             g.active_texture(gl::TEXTURE8);
-            g.bind_texture(gl::TEXTURE_2D, Some(t.mask.1));
+            g.bind_texture(gl::TEXTURE_2D, Some(t.mask.2));
             g.use_program(Some(self.composite));
             g.uniform_2_i32(Some(&self.u[6]), x, y);
             g.uniform_2_f32(Some(&self.u[7]), w as f32, h as f32);
