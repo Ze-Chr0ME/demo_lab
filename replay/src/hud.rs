@@ -27,7 +27,10 @@ const MONEY: Color = Color::from_rgb(134, 210, 109);
 struct Assets {
     icons: HashMap<String, Arc<[u8]>>,
     font: Option<Vec<u8>>,
+    radar: Option<(usize, usize, Vec<u8>)>,
 }
+/// Dust II overview transform (resource/overviews/de_dust2.txt): upper-left corner and units per pixel.
+const RADAR_POS: (f32, f32, f32) = (-2476., 3239., 4.4);
 static ASSETS: OnceLock<Assets> = OnceLock::new();
 /// 0: no HUD font, 1: requested this frame, 2: usable (egui applies fonts a frame later).
 static FONT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -52,8 +55,12 @@ pub fn init(dir: PathBuf) {
             }
         }
         let font = std::fs::read(dir.join("panorama/fonts/notosans-bold.ttf")).ok();
+        let radar = Vpk::open(&src, "pak01_dir.vpk")
+            .ok()
+            .and_then(|pak| pak.read_file(&src, "panorama/images/overheadmaps/de_dust2_radar_psd.vtex_c").ok())
+            .and_then(|b| crate::world::rgba(&b).map_err(|e| eprintln!("Radar: {e:#}")).ok());
         eprintln!("HUD: {} icons", icons.len());
-        let _ = ASSETS.set(Assets { icons, font });
+        let _ = ASSETS.set(Assets { icons, font, radar });
     });
 }
 fn find(h: &[u8], n: &[u8]) -> Option<usize> {
@@ -64,7 +71,7 @@ fn rfind(h: &[u8], n: &[u8]) -> Option<usize> {
 }
 
 /// Installs the SVG loader and HUD font once the assets have arrived.
-pub fn setup(ctx: &egui::Context, done: &mut bool) {
+pub fn setup(ctx: &egui::Context, done: &mut bool, radar: &mut Option<egui::TextureHandle>) {
     use std::sync::atomic::Ordering::Relaxed;
     if *done {
         let _ = FONT.compare_exchange(1, 2, Relaxed, Relaxed);
@@ -72,6 +79,10 @@ pub fn setup(ctx: &egui::Context, done: &mut bool) {
     }
     let Some(a) = ASSETS.get() else { return };
     *done = true;
+    if let Some((w, h, px)) = &a.radar {
+        let img = egui::ColorImage::from_rgba_unmultiplied([*w, *h], px);
+        *radar = Some(ctx.load_texture("radar", img, egui::TextureOptions::LINEAR));
+    }
     egui_extras::install_image_loaders(ctx);
     if let Some(font) = &a.font {
         let mut fonts = egui::FontDefinitions::default();
@@ -320,8 +331,51 @@ impl Viewer {
         let bar = Rect::from_min_size(hp_box.left_bottom() - vec2(0., 3. * s), vec2(hp_box.width() * p.hp as f32 / 100., 3. * s));
         paint.rect_filled(bar, 0., hp_col);
 
-        // ---- Money, top left under where the radar sits
-        let money = Rect::from_min_size(rect.left_top() + vec2(14., 14.) * s, vec2(130. * s, 34. * s));
+        // ---- Radar, top left: whole map, team dots with facing, the bomb, smokes and fires.
+        let side = 270. * s;
+        let radar = Rect::from_min_size(rect.left_top() + vec2(14., 14.) * s, vec2(side, side));
+        if let Some(tex) = &self.radar {
+            paint.rect_filled(radar, 3., Color::from_black_alpha(140));
+            paint.image(tex.id(), radar, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color::from_white_alpha(225));
+            let (ox, oy, scale) = RADAR_POS;
+            let to = |p: [f32; 3]| pos2(radar.left() + (p[0] - ox) / scale / 1024. * side, radar.top() + (oy - p[1]) / scale / 1024. * side);
+            let tick = self.t as i32;
+            for e in d.effects.iter().filter(|e| tick >= e.start && tick < e.end) {
+                let (r, c) = if e.smoke { (144., Color::from_rgba_unmultiplied(200, 200, 200, 170)) } else { (110., Color::from_rgba_unmultiplied(255, 120, 30, 140)) };
+                paint.circle_filled(to(e.pos), r / scale / 1024. * side, c);
+            }
+            if let Some(g) = d.drops.iter().take_while(|g| g.start <= tick).filter(|g| g.item == "c4" && tick < g.end).last() {
+                paint_icon(ui, icon("c4"), to(g.pos), Align2::CENTER_CENTER, 10. * s, if g.planted { LOW } else { T_TEXT });
+            }
+            for (i, q) in poses.iter().enumerate() {
+                let Some(q) = q else { continue };
+                let c = to(q.xyz);
+                if !radar.contains(c) {
+                    continue;
+                }
+                let col = if q.ct { CT_TEXT } else { T_TEXT };
+                if q.hp == 0 {
+                    let k = 3. * s;
+                    for dir in [vec2(1., 1.), vec2(1., -1.)] {
+                        paint.line_segment([c - dir * k, c + dir * k], Stroke::new(1.5 * s, Color::from_rgb(200, 40, 40)));
+                    }
+                    continue;
+                }
+                let me = self.free.is_none() && i == self.player;
+                let r = if me { 5. } else { 4. } * s;
+                let f = egui::Vec2::angled(-q.yaw.to_radians());
+                paint.line_segment([c, c + f * (r + 5. * s)], Stroke::new(1.5 * s, col));
+                paint.circle_filled(c, r, col);
+                if me {
+                    paint.circle_stroke(c, r + 1.5 * s, Stroke::new(1.5 * s, Color::WHITE));
+                }
+                if q.bomb {
+                    paint.circle_stroke(c, r + 3. * s, Stroke::new(1. * s, LOW));
+                }
+            }
+        }
+        // ---- Money, under the radar
+        let money = Rect::from_min_size(radar.left_bottom() + vec2(0., 8. * s), vec2(130. * s, 34. * s));
         paint.rect_filled(money, 2., PANEL);
         text(ui, money.left_center() + vec2(12. * s, 1.), Align2::LEFT_CENTER, format!("${}", p.money), 22. * s, MONEY);
 

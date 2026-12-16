@@ -59,48 +59,9 @@ impl Archive {
     }
     /// Reads level 0 of a BC6H cube map (heatel only reads 2D textures).
     fn cube(&self, name: &str) -> Result<Lightmap> {
-        let bytes = self.read(name)?;
-        let res = Resource::parse(&bytes)?;
-        let data = res.block(b"DATA").context("No texture header")?;
-        let u16_at = |i: usize| u16::from_le_bytes([data[i], data[i + 1]]);
-        let u32_at = |i: usize| u32::from_le_bytes(data[i..i + 4].try_into().unwrap());
-        ensure!(u16_at(0) == 1 && u16_at(2) & 0x10 != 0, "Not a cube map");
-        let (w, h) = (u16_at(20) as usize, u16_at(22) as usize);
-        let (format, mips) = (data[26], data[27] as usize);
-        ensure!(format == 19 && w == h && mips >= 1, "Unexpected sky format {format}");
-        let face = |level: usize| ((w >> level).max(1).div_ceil(4)) * ((h >> level).max(1).div_ceil(4)) * 16;
-        let level_size = |level: usize| face(level) * 6;
-        // Extra data list: type, offset (from its own field), size.
-        let (list, count) = (32 + u32_at(32) as usize, u32_at(36) as usize);
-        let mut stored: Vec<usize> = (0..mips).map(level_size).collect();
-        let mut lz4 = false;
-        for e in 0..count {
-            let at = list + e * 12;
-            let (kind, off, size) = (u32_at(at), u32_at(at + 4) as usize, u32_at(at + 8) as usize);
-            if kind == 4 {
-                // The entry's size covers its 12-byte header; the per-level sizes follow it.
-                let _ = size;
-                let p = data.get(at + 4 + off..).context("Sky mip table")?;
-                let rd = |i: usize| p.get(i..i + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
-                lz4 = rd(0) == 1;
-                for (l, s) in stored.iter_mut().enumerate().take(mips.min(rd(8) as usize)) {
-                    *s = rd(12 + 4 * l) as usize;
-                }
-            }
-        }
-        let raw = res.trailing();
-        let skip: usize = stored[1..].iter().sum();
-        let part = raw.get(skip..skip + stored[0]).context("Sky data truncated")?;
-        let full = level_size(0);
-        let level = if part.len() >= full {
-            part[..full].to_vec()
-        } else {
-            ensure!(lz4, "Sky level compressed without LZ4");
-            let mut out = vec![0; full];
-            lz4_flex::block::decompress_into(part, &mut out).map_err(|e| anyhow::anyhow!("{e}"))?;
-            out
-        };
-        Ok(Lightmap { w: w as i32, h: h as i32, data: level })
+        let (w, h, format, faces, data) = level0(&self.read(name)?)?;
+        ensure!(format == 19 && faces == 6, "Unexpected sky format {format}");
+        Ok(Lightmap { w: w as i32, h: h as i32, data })
     }
     fn texture(&self, name: &str) -> Result<Texture> {
         let mut bytes = self.read(name)?;
@@ -192,6 +153,86 @@ impl Archive {
         }
         Ok(out)
     }
+}
+/// Level 0 of a vtex (2D or cube): width, height, VTEX format id, faces, bytes. Reads the
+/// compressed-mip table that heatel refuses (its size field covers only the table header).
+pub fn level0(bytes: &[u8]) -> Result<(usize, usize, u8, usize, Vec<u8>)> {
+    let res = Resource::parse(bytes)?;
+    let data = res.block(b"DATA").context("No texture header")?;
+    let u16_at = |i: usize| u16::from_le_bytes([data[i], data[i + 1]]);
+    let u32_at = |i: usize| u32::from_le_bytes(data[i..i + 4].try_into().unwrap());
+    ensure!(u16_at(0) == 1, "Unknown texture version");
+    let faces = if u16_at(2) & 0x10 != 0 { 6 } else { 1 };
+    let (w, h) = (u16_at(20) as usize, u16_at(22) as usize);
+    let (format, mips) = (data[26], data[27] as usize);
+    let block = match format {
+        1 => 8,
+        2 | 19 | 20 => 16,
+        4 | 28 => 0,
+        f => anyhow::bail!("Unsupported texture format {f}"),
+    };
+    let level_size = |l: usize| {
+        let (lw, lh) = ((w >> l).max(1), (h >> l).max(1));
+        faces * if block == 0 { lw * lh * 4 } else { lw.div_ceil(4) * lh.div_ceil(4) * block }
+    };
+    ensure!(mips >= 1, "No texture levels");
+    let (list, count) = (32 + u32_at(32) as usize, u32_at(36) as usize);
+    let mut stored: Vec<usize> = (0..mips).map(level_size).collect();
+    let mut lz4 = false;
+    for e in 0..count {
+        let at = list + e * 12;
+        let (kind, off) = (u32_at(at), u32_at(at + 4) as usize);
+        if kind == 4 {
+            // The entry's size covers its 12-byte header; the per-level sizes follow it.
+            let p = data.get(at + 4 + off..).context("Mip table")?;
+            let rd = |i: usize| p.get(i..i + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
+            lz4 = rd(0) == 1;
+            for (l, s) in stored.iter_mut().enumerate().take(mips.min(rd(8) as usize)) {
+                *s = rd(12 + 4 * l) as usize;
+            }
+        }
+    }
+    let raw = res.trailing();
+    let skip: usize = stored[1..].iter().sum();
+    let part = raw.get(skip..skip + stored[0]).context("Texture data truncated")?;
+    let full = level_size(0);
+    let level = if part.len() >= full {
+        part[..full].to_vec()
+    } else {
+        ensure!(lz4, "Level compressed without LZ4");
+        let mut out = vec![0; full];
+        lz4_flex::block::decompress_into(part, &mut out).map_err(|e| anyhow::anyhow!("{e}"))?;
+        out
+    };
+    Ok((w, h, format, faces, level))
+}
+/// Level 0 of a 2D vtex as RGBA8.
+pub fn rgba(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>)> {
+    let (w, h, format, _, mut data) = level0(bytes)?;
+    use texture2ddecoder as bc;
+    if format == 4 {
+        return Ok((w, h, data));
+    }
+    if format == 28 {
+        // BGRA8888
+        for p in data.as_chunks_mut::<4>().0 {
+            p.swap(0, 2)
+        }
+        return Ok((w, h, data));
+    }
+    let decode = match format {
+        1 => bc::decode_bc1,
+        2 => bc::decode_bc3,
+        20 => bc::decode_bc7,
+        f => anyhow::bail!("Unsupported color format {f}"),
+    };
+    let mut px = vec![0u32; w * h];
+    decode(&data, w, h, &mut px).map_err(anyhow::Error::msg)?;
+    let mut out = bytemuck::cast_slice::<u32, u8>(&px).to_vec();
+    for p in out.as_chunks_mut::<4>().0 {
+        p.swap(0, 2)
+    }
+    Ok((w, h, out))
 }
 pub(crate) fn array<'a>(v: &'a Value, k: &str) -> &'a [Value] {
     v.get(k).and_then(Value::as_array).unwrap_or_default()
