@@ -137,6 +137,7 @@ pub struct Demo {
     pub items: Vec<String>,
     pub kills: Vec<Kill>,
     pub effects: Vec<Effect>,
+    pub impacts: Vec<(i32, [f32;3])>,
     pub shots: Vec<(i32, u64)>,
     pub flashes: Vec<(i32, u64, f32)>,
     pub bomb: Vec<(i32, String, [f32; 3])>,
@@ -227,6 +228,11 @@ fn agents_at(parser: &Parser, tick: i32) -> Result<HashMap<u64, u16>> {
     }
     Ok(agents)
 }
+fn event_position(event: &awpy::GameEvent) -> Option<[f32;3]> {
+    let get = |key| event.keys.iter().find(|(k,_)| k==key)?.1.parse::<f32>().ok();
+    let pos = [get("x")?,get("y")?,get("z")?];
+    pos.iter().all(|n| n.is_finite()).then_some(pos)
+}
 impl Demo {
     pub fn load(path: &Path) -> Result<Self> {
         let now = Instant::now();
@@ -235,7 +241,7 @@ impl Demo {
             use std::hash::{DefaultHasher, Hash, Hasher};
             let mut h = DefaultHasher::new();
             (path.canonicalize().ok(), meta.len(), meta.modified().ok()).hash(&mut h);
-            d.cache_dir().join(format!("v9-{:016x}.bin", h.finish()))
+            d.cache_dir().join(format!("v10-{:016x}.bin", h.finish()))
         });
         if let Some(file) = &cache
             && let Ok(raw) = fs::read(file)
@@ -294,6 +300,8 @@ impl Demo {
                 smoke: k.thrusmoke,
             })
             .collect();
+        let impacts = parser.events_shared()?.iter().filter(|e| e.name=="bullet_impact")
+            .filter_map(|e| Some((e.tick,event_position(e)?))).collect();
         let shots = events
             .shots
             .iter()
@@ -524,6 +532,7 @@ impl Demo {
             kills,
             effects,
             shots,
+            impacts,
             flashes,
             bomb,
             flights,

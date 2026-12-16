@@ -37,26 +37,26 @@ pub fn sprites(d: &Demo, t: f32, bursts: &[(i32, Vec3, u8)]) -> Vec<crate::rende
             let r = f.sqrt() / 64f32.sqrt() * 120. * (0.35 + 0.65 * fade);
             let flicker = 0.7 + 0.3 * (age * 8. + f * 1.7).sin() * (age * 13.1 + f).cos();
             let h = (16. + 16. * ((f * 0.73).sin() * 0.5 + 0.5)) * flicker * fade;
-            out.push(Sprite { pos: pos + Vec3::new(s * r, c * r, h * 0.95), size: h, kind: 0, age: age + f * 0.21, seed: f * 0.37, alpha: 0.7 });
+            out.push(Sprite { axis: Vec3::ZERO, pos: pos + Vec3::new(s * r, c * r, h * 0.95), size: h, kind: 0, age: age + f * 0.21, seed: f * 0.37, alpha: 0.7 });
         }
-        out.push(Sprite { pos: pos + Vec3::Z * 20., size: 150. * fade, kind: 1, age, seed: 0., alpha: 0.18 });
+        out.push(Sprite { axis: Vec3::ZERO, pos: pos + Vec3::Z * 20., size: 150. * fade, kind: 1, age, seed: 0., alpha: 0.18 });
     }
     let first = bursts.partition_point(|b| (b.0 as f32) < t - d.hz * 2.5);
     for &(at, pos, kind) in bursts[first..].iter().take_while(|b| b.0 <= tick) {
         let age = (t - at as f32) / d.hz;
         if kind == 1 {
             let a = (1. - age / 0.3).max(0.);
-            out.push(Sprite { pos, size: 160., kind: 1, age, seed: 1., alpha: a * 1.5 });
+            out.push(Sprite { axis: Vec3::ZERO, pos, size: 160., kind: 1, age, seed: 1., alpha: a * 1.5 });
         } else {
             let a = (1. - age / 0.35).max(0.);
-            out.push(Sprite { pos: pos + Vec3::Z * 20., size: 110. + 120. * age, kind: 1, age, seed: 0.2, alpha: a * 1.4 });
+            out.push(Sprite { axis: Vec3::ZERO, pos: pos + Vec3::Z * 20., size: 110. + 120. * age, kind: 1, age, seed: 0.2, alpha: a * 1.4 });
             for i in 0..10 {
                 let f = i as f32;
                 let (s, c) = (f * 2.39996).sin_cos();
                 let spread = 30. + 70. * (age * 1.5).min(1.);
                 let p = pos + Vec3::new(s * spread * 0.6, c * spread * 0.6, 25. + age * 30. + (f * 1.3).sin() * 15.);
                 let a = (age * 6.).min(1.) * (1. - age / 2.5).max(0.) * 0.75;
-                out.push(Sprite { pos: p, size: 55. + 50. * age, kind: 2, age, seed: f, alpha: a });
+                out.push(Sprite { axis: Vec3::ZERO, pos: p, size: 55. + 50. * age, kind: 2, age, seed: f, alpha: a });
             }
         }
     }
@@ -77,7 +77,7 @@ pub fn sprites(d: &Demo, t: f32, bursts: &[(i32, Vec3, u8)]) -> Vec<crate::rende
             if along < 20. {
                 continue;
             }
-            out.push(Sprite { pos: muzzle + f * along, size: 2.2, kind: 1, age: 0., seed: 0.55, alpha: 0.9 - k as f32 * 0.15 });
+            out.push(Sprite { axis: Vec3::ZERO, pos: muzzle + f * along, size: 2.2, kind: 1, age: 0., seed: 0.55, alpha: 0.9 - k as f32 * 0.15 });
         }
     }
     // Muzzle flashes for two ticks after each shot.
@@ -91,7 +91,7 @@ pub fn sprites(d: &Demo, t: f32, bursts: &[(i32, Vec3, u8)]) -> Vec<crate::rende
         let f = p.forward();
         let right = f.cross(Vec3::Z).normalize_or_zero();
         let muzzle = p.eyes() + f * 38. + right * 6. - Vec3::Z * 9.;
-        out.push(Sprite { pos: muzzle, size: 11., kind: 1, age: 0., seed: 0.35, alpha: 1.3 - (t - at as f32) * 0.5 });
+        out.push(Sprite { axis: Vec3::ZERO, pos: muzzle, size: 11., kind: 1, age: 0., seed: 0.35, alpha: 1.3 - (t - at as f32) * 0.5 });
     }
     out
 }

@@ -43,6 +43,7 @@ pub struct Viewer {
     cues: Vec<crate::sound::Cue>,
     hud_ready: bool,
     textures: hud::Textures,
+    impacts: Vec<crate::impacts::Impact>,
     bursts: Vec<(i32, Vec3, u8)>,
 }
 impl Viewer {
@@ -56,6 +57,7 @@ impl Viewer {
         let cues = vec![];
         Self {
             bursts: actors::bursts(&d),
+            impacts: vec![],
             hud_ready: false,
             textures: hud::Textures::default(),
             cues,
@@ -76,6 +78,7 @@ impl Viewer {
         }
     }
     pub fn prepare_scene(&mut self, renderer: &Renderer) {
+        self.impacts = crate::impacts::collect(&self.d,&renderer.surfaces);
         if self.bench.is_none() {
             self.cues = crate::sound::cues(&self.d, &renderer.surfaces);
             renderer.models.animation_cues(&self.d, &mut self.cues);
@@ -500,10 +503,12 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                     .iter()
                     .position(|p| p.id == event.killer)
                     .unwrap_or(0);
-                let victim = std::env::var("DUST_BENCH_CHASE").is_ok_and(|v| v == "victim");
+                let victim = std::env::var("DUST_BENCH_CHASE").is_ok_and(|v| v == "victim" || v == "hit");
                 if victim {
                     // Look at the body after the kill.
-                    self.t = event.tick as f32 + (i % 90) as f32 * self.d.hz / 45.;
+                    self.t = event.tick as f32 + if std::env::var("DUST_BENCH_CHASE").is_ok_and(|v| v == "hit") {
+                        (i % 90) as f32 * self.d.hz / 600.
+                    } else { (i % 90) as f32 * self.d.hz / 45. };
                 }
                 let subject = if victim {
                     self.d.tracks.iter().find(|p| p.id == event.victim).and_then(|p| p.at(event.tick as f32 - 1.))
@@ -631,7 +636,11 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                             * Mat4::from_rotation_y(p.pitch.to_radians()),
                         sync_gpu: self.bench.is_some(),
                         smokes: actors::smokes(&self.d, self.t),
-                        sprites: actors::sprites(&self.d, self.t, &self.bursts),
+                        sprites: {
+                            let mut sprites = actors::sprites(&self.d,self.t,&self.bursts);
+                            crate::impacts::append(&mut sprites,&self.impacts,&self.d,self.t,eye);
+                            sprites
+                        },
                         capture: self.bench.as_ref().filter(|s| s.len() % 90 == 60).and_then(|s| {
                             let dir = std::env::var_os("DUST_CAPTURE")?;
                             Some(std::path::Path::new(&dir).join(format!("frame{}.rgba", s.len())))
@@ -744,6 +753,7 @@ mod tests {
                 kills: vec![],
                 effects: vec![],
                 shots: vec![],
+                impacts: vec![],
                 flashes: vec![],
                 bomb: vec![],
                 flights: vec![],

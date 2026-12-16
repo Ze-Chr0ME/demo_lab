@@ -76,7 +76,9 @@ raymarched volumes that sit on the ground and hide players. Molotovs and incendi
 with an animated flame sheet from the installed Molotov particle definition. The spread
 is approximate, with a procedural fallback if the texture is missing. HE grenades flash
 and leave smoke puffs. Flashbangs burst and a flashed POV whites out. Shots show muzzle
-flashes and tracers. View punch, damage shake and the scope mask are approximations.
+flashes and tracers. Sparks and wall marks use recorded impact coordinates when available,
+otherwise a ray from the player's recorded aim. The fallback misses spread and penetration.
+Hit spray and nearby stains follow damage events. View punch, damage shake and the scope mask are approximations.
 
 **Lighting.** The map combines baked irradiance and sun shadows with material normals
 and roughness. An ACES-like curve uses the global post-process white point and a fixed
@@ -93,7 +95,7 @@ read high. The kill feed uses Panorama icons for weapons, headshots, wallbangs, 
 through-smoke kills, blinded attackers and flash assists. Tab shows K/A/D, ADR, headshot
 percentage, money and equipment. Text uses the bundled Noto Sans Bold.
 
-**Audio.** The viewer resolves installed sound events for shots, distant variants, footsteps,
+**Audio.** The viewer resolves installed sound events for shots, distant variants, surface-specific footsteps,
 jumps, landings, hits, deaths, grenade bounces and detonations, planting, defusing, explosions
 and accelerating C4 beeps. Draw and reload sounds follow markers in viewmodel clips.
 Short Valve CS2 music cues mark round starts and results. World sounds use distance falloff
@@ -113,7 +115,7 @@ These environment variables are for development:
 | `--window-pos X,Y` / `DUST_REPLAY_POS` | Place the window (e.g. on a second monitor) |
 | `DUST_CAPTURE=<dir>` | Benchmark: dump 3D frames as raw RGBA |
 | `DUST_CAPTURE_UI=<dir>` | Benchmark: dump whole-window screenshots, HUD included |
-| `DUST_BENCH_CHASE=1\|top\|victim\|nade\|fire` | Benchmark behind the killer, overhead, at a body, following grenades or looking at fire |
+| `DUST_BENCH_CHASE=1\|top\|victim\|hit\|nade\|fire` | Benchmark behind the killer, overhead, at a body, in slow motion on hit, following grenades or looking at fire |
 | `DUST_BENCH_LANDED=1` | With `nade`, hold on where the grenade lands |
 | `DUST_SCOREBOARD=1` | Always show the scoreboard |
 | `DUST_AUTOPLAY=1` | Start playing without taking focus |

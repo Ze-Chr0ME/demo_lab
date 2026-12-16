@@ -278,14 +278,25 @@ uniform vec3 right;
 uniform vec3 up;
 out vec2 uv;
 out vec2 flame_uv;
-out vec4 p;
+flat out vec4 p;
 out float a;
 void main(){
     vec2 corner=vec2(gl_VertexID & 1,gl_VertexID >> 1)*2.-1.;
     flame_uv=mix(cell.xy,cell.zw,vec2(0.5)+corner*vec2(0.5,-0.5));
     // Flames stand upright; glows and puffs face the camera.
     vec3 u=params.y<0.5?vec3(0,0,1):up;
-    vec3 w=center+(right*corner.x+u*corner.y)*params.x;
+    vec3 r=right;
+    if(params.y==4. || params.y==6.){
+        vec3 n=cell.xyz;
+        r=normalize(cross(n,abs(n.z)<0.95?vec3(0,0,1):vec3(0,1,0)));
+        u=cross(n,r);
+    }else if(params.y==3.){
+        vec2 d=vec2(dot(cell.xyz,right),dot(cell.xyz,up));
+        d=length(d)>0.01?normalize(d):vec2(1.,0.);
+        r=right*d.x+up*d.y;
+        u=(up*d.x-right*d.y)*0.18;
+    }
+    vec3 w=center+(r*corner.x+u*corner.y)*params.x;
     gl_Position=vp*vec4(w,1);
     uv=corner; p=params; a=alpha;
 }"#;
@@ -294,7 +305,7 @@ in vec2 uv;
 in vec2 flame_uv;
 uniform sampler2D flames;
 uniform bool textured_fire;
-in vec4 p;
+flat in vec4 p;
 in float a;
 out vec4 finalColor;
 float hash(vec2 q){ return fract(sin(dot(q,vec2(127.1,311.7)))*43758.5453); }
@@ -327,6 +338,20 @@ void main(){
         float g=exp(-r*r*5.)*1.2+exp(-r*r*40.)*1.5;
         vec3 col=mix(vec3(1.,0.62,0.25),vec3(1.,0.97,0.9),seed);
         finalColor=vec4(col*g*a,0.);
+    }else if(kind==3.){
+        float glow=exp(-dot(uv,uv)*3.5)*a;
+        finalColor=vec4(vec3(1.,0.68,0.2)*glow*1.9,0.);
+    }else if(kind==4.){
+        float r=length(uv)+(noise(uv*8.+seed)-0.5)*0.29;
+        float d=(1.-smoothstep(0.52,0.92,r))*a;
+        float rim=smoothstep(0.28,0.49,r)*(0.45+uv.y*0.2);
+        finalColor=vec4(vec3(0.045+rim)*d,d);
+    }else if(kind==5. || kind==6.){
+        float n=noise(uv*6.+seed)*0.65+noise(uv*18.-seed)*0.35;
+        float r=length(uv)+(n-0.5)*0.84;
+        float d=(1.-smoothstep(0.25,kind==5.?0.95:0.68,r))*a;
+        d*=1.-smoothstep(0.82,1.,length(uv));
+        finalColor=vec4(vec3(0.42,0.024,0.014)*d*(0.5+n),d);
     }else{
         // Puff: soft grey smoke, alpha blended.
         float r=length(uv)+(noise(uv*3.+seed)-0.5)*0.35;
@@ -344,8 +369,10 @@ struct SpriteInstance {
     params: [f32; 4],
     alpha: f32,
 }
-/// A camera-facing (or upright, for flames) effect quad. `kind`: 0 flame, 1 glow, 2 smoke puff.
+/// Effect quad. Kinds 0-2 are flame/glow/puff, 3-6 spark/hole/blood/stain.
 pub struct Sprite {
+    /// Surface normal for decals or velocity for sparks. Other sprites face the viewer.
+    pub axis: Vec3,
     pub pos: Vec3,
     pub size: f32,
     pub kind: u8,
@@ -825,7 +852,7 @@ impl Renderer {
         for s in order {
             let cell = if s.kind == 0 && !frames.is_empty() {
                 frames[(s.age * 30.) as usize % frames.len()]
-            } else { [0.; 4] };
+            } else { s.axis.extend(0.).into() };
             verts.push(SpriteInstance { center: s.pos.into(), cell, params: [s.size, s.kind as f32, s.age, s.seed], alpha: s.alpha });
         }
         unsafe {

@@ -86,35 +86,81 @@ impl Surfaces {
     }
 
     pub fn ground(&self, feet: Vec3) -> &'static str {
-        let p = feet + Vec3::Z * 6.;
-        let lo = cell(feet - Vec3::Z * 22.);
-        let hi = cell(p);
-        let mut best = 28.;
-        let mut surface = "Concrete";
-        let nearby = (lo.z..=hi.z)
-            .filter_map(|z| self.grid.get(&IVec3::new(lo.x, lo.y, z)))
-            .flatten();
-        for &idx in nearby.chain(&self.large) {
-            let tri = self.triangles[idx as usize];
-            let [a, b, c] = tri.map(|i| self.positions[i as usize]);
-            let (u, v, q) = (b - a, c - a, p - a);
-            let area = u.truncate().perp_dot(v.truncate());
-            if area.abs() < 1e-5 {
-                continue;
-            }
-            let s = q.truncate().perp_dot(v.truncate()) / area;
-            let t = u.truncate().perp_dot(q.truncate()) / area;
-            if s < 0. || t < 0. || s + t > 1. {
-                continue;
-            }
-            let below = q.z - s * u.z - t * v.z;
-            if below >= 0. && below < best {
-                best = below;
-                surface = self.names[self.materials[tri[0] as usize] as usize];
+        self.cast(feet + Vec3::Z * 6., -Vec3::Z, 28.)
+            .map_or("Concrete", |hit| hit.material)
+    }
+
+    /// Nearest visible face along a unit direction. Walk only grid cells
+    /// crossed by the ray, including negative coordinates and parallel axes.
+    pub fn cast(&self, origin: Vec3, dir: Vec3, limit: f32) -> Option<Hit> {
+        if !dir.is_normalized() || !origin.is_finite() {
+            return None;
+        }
+        let mut best = limit;
+        let mut result = None;
+        let mut at = cell(origin);
+        let step = dir.signum().as_ivec3();
+        let stride = Vec3::splat(CELL) / dir.abs();
+        let boundary = (at + step.max(IVec3::ZERO)).as_vec3() * CELL;
+        let mut next = (boundary - origin) / dir;
+        for i in 0..3 {
+            if dir[i] == 0. {
+                next[i] = f32::INFINITY;
             }
         }
-        surface
+        let mut large = self.large.iter();
+        loop {
+            let ids = self.grid.get(&at).into_iter().flatten();
+            for &idx in large.by_ref().chain(ids) {
+                let tri = self.triangles[idx as usize];
+                let [a, b, c] = tri.map(|i| self.positions[i as usize]);
+                let (u, v, q) = (b - a, c - a, origin - a);
+                let h = dir.cross(v);
+                let det = u.dot(h);
+                if det.abs() < 1e-6 {
+                    continue;
+                }
+                let s = q.dot(h) / det;
+                if !(0. ..=1.).contains(&s) {
+                    continue;
+                }
+                let k = q.cross(u);
+                let t = dir.dot(k) / det;
+                if t < 0. || s + t > 1. {
+                    continue;
+                }
+                let dist = v.dot(k) / det;
+                if dist >= 0. && dist < best {
+                    best = dist;
+                    result = Some(Hit {
+                        pos: origin + dir * dist,
+                        normal: u.cross(v).normalize() * det.signum(),
+                        material: self.names[self.materials[tri[0] as usize] as usize],
+                    });
+                }
+            }
+            let axis = if next.x <= next.y && next.x <= next.z {
+                0
+            } else if next.y <= next.z {
+                1
+            } else {
+                2
+            };
+            if next[axis] >= best {
+                break;
+            }
+            next[axis] += stride[axis];
+            at[axis] += step[axis];
+        }
+        result
     }
+}
+
+#[derive(Clone, Copy)]
+pub struct Hit {
+    pub pos: Vec3,
+    pub normal: Vec3,
+    pub material: &'static str,
 }
 
 #[cfg(test)]
@@ -137,6 +183,10 @@ mod tests {
             vec![0, 0, 0, 1, 1, 1, 2, 2, 2],
             vec!["Sand", "Wood", "Tile"],
         );
+        let hit = m.cast(Vec3::new(-1., -1., -100.), Vec3::Z, 200.).unwrap();
+        assert_eq!(hit.normal, -Vec3::Z);
+        assert_eq!(hit.pos.z, -9.);
+        assert!(m.cast(Vec3::ZERO, Vec3::X, 50.).is_none());
         assert_eq!(m.ground(Vec3::ZERO), "Wood");
         assert_eq!(m.ground(-Vec3::Z * 9.), "Sand");
         assert_eq!(m.ground(Vec3::X * 90.), "Concrete");
