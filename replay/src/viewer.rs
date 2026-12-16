@@ -29,6 +29,7 @@ pub struct Viewer {
     d: Demo,
     t: f32,
     residual: f32,
+    ambience_tick: Option<f32>,
     playing: bool,
     speed: f32,
     player: usize,
@@ -62,6 +63,7 @@ impl Viewer {
             d,
             t,
             residual: 0.,
+            ambience_tick: None,
             playing: bench || std::env::var_os("DUST_AUTOPLAY").is_some(),
             speed: 1.,
             player,
@@ -593,14 +595,22 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
         if seek {
             self.residual = 0.;
             crate::sound::stop();
-        } else if transport.0 && self.playing && self.speed <= 2. && self.t > before {
+        }
+        if seek || self.speed > 2. {
+            self.ambience_tick = None;
+        }
+        if self.playing && self.speed <= 2. {
             let view = self.free.or_else(|| self.d.tracks.get(self.player).and_then(|p| p.at(self.t)));
             if let Some(p) = view {
                 let right = p.forward().cross(Vec3::Z).normalize_or_zero();
-                let pov = if self.free.is_some() { 0 } else { self.d.tracks[self.player].id };
-                let first = self.cues.partition_point(|c| c.tick as f32 <= before);
-                for c in self.cues[first..].iter().take_while(|c| c.tick as f32 <= self.t) {
-                    crate::sound::play(c, p.eyes(), right, pov, self.speed, p.ct == self.d.rounds[self.d.round_at(c.tick as f32)].ct);
+                crate::sound::ambience(&self.d, self.ambience_tick, self.t, p.eyes(), right, self.speed);
+                self.ambience_tick = Some(self.t);
+                if !seek && transport.0 && self.t > before {
+                    let pov = if self.free.is_some() { 0 } else { self.d.tracks[self.player].id };
+                    let first = self.cues.partition_point(|c| c.tick as f32 <= before);
+                    for c in self.cues[first..].iter().take_while(|c| c.tick as f32 <= self.t) {
+                        crate::sound::play(c, p.eyes(), right, pov, self.speed, p.ct == self.d.rounds[self.d.round_at(c.tick as f32)].ct);
+                    }
                 }
             }
         }

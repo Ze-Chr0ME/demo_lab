@@ -51,7 +51,8 @@ cargo test --locked --release -- --ignored
 The benchmark disables VSync, waits for GPU completion each frame, discards 90 warmup
 frames and measures the following 900 frames across several player perspectives.
 The example position is for a secondary display to the left of the primary. Adjust it for your desktop.
-The benchmark exercises the renderer, HUD and muted audio mixer. The ignored tests check demo parsing,
+The benchmark exercises the renderer, HUD and a silent 48 kHz stereo mixer. It reports
+the number of cues mixed and never opens an audio device. The ignored tests check demo parsing,
 animation sound markers and muted audio decoding separately.
 It prints load times, frame times and window dimensions to stderr. Interactive playback
 uses VSync and stops continuous rendering when paused.
@@ -104,7 +105,9 @@ percentage, money and equipment. Text uses the bundled Noto Sans Bold.
 jumps, landings, hits, deaths, grenade bounces and detonations, planting, defusing, explosions
 and accelerating C4 beeps. Draw and reload sounds follow markers in viewmodel clips.
 Short Valve CS2 music cues mark round starts and results. World sounds use distance falloff
-and stereo pan. Pausing pauses active sounds, seeking clears them and speeds above 2× mute playback.
+and stereo pan. Burning areas track camera movement until the recorded end tick.
+Seeking into a fire resumes the loop at the matching sample. Smoke and fire have
+separate end cues. Pausing holds active sounds and speeds above 2× mute playback.
 
 **Limitations.** The viewer omits client prediction, exact eye-height transitions,
 multiple zoom levels, audio reverb and occlusion, moving map objects and translucent

@@ -2,7 +2,7 @@
 //! their `.vsnd` files decoded once on a background thread, and played with distance
 //! attenuation and stereo pan relative to the camera. All cues come from demo data, so the
 //! sound is deterministic: scrubbing or seeking never replays the skipped span.
-use crate::demo::{Demo, GRENADES};
+use crate::demo::{Demo, Effect, GRENADES};
 use glam::{Vec2, Vec3};
 use heatel::{Budget, DirSource, Resource, Sound, Vpk, kv3::Value};
 use rodio::{OutputStream, Sink, Source, buffer::SamplesBuffer};
@@ -11,9 +11,10 @@ use std::{
     io::Cursor,
     path::PathBuf,
     sync::{
-        OnceLock,
+        Arc, Mutex, OnceLock,
         mpsc::{Receiver, Sender, channel},
     },
+    time::Duration,
 };
 
 /// One sound the demo implies: a tick, event names to try in order, and where it happens.
@@ -28,7 +29,7 @@ pub struct Cue {
 }
 
 enum Cmd {
-    Play { events: Vec<String>, pos: Vec3, eye: Vec3, right: Vec3, own: bool, speed: f32, seed: usize },
+    Play { events: Vec<String>, pos: Vec3, eye: Vec3, right: Vec3, own: bool, speed: f32, seed: usize, window: Option<LoopWindow> },
     Transport { playing: bool, speed: f32 },
     Mix(usize),
     Flush(Sender<usize>),
@@ -94,8 +95,92 @@ pub fn play(c: &Cue, eye: Vec3, right: Vec3, pov: u64, speed: f32, won: bool) {
         if events[0] == "Music.WonRound.valve_cs2_01" && !won && pov != 0 {
             events[0] = "Music.LostRound.valve_cs2_01".into();
         }
-        let _ = tx.send(Cmd::Play { events, pos: c.pos, eye, right, own, speed, seed });
+        let _ = tx.send(Cmd::Play { events, pos: c.pos, eye, right, own, speed, seed, window: None });
     }
+}
+
+static LISTENER: Mutex<(Vec3, Vec3)> = Mutex::new((Vec3::ZERO, Vec3::Y));
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LoopWindow {
+    age: f32,
+    left: f32,
+}
+
+fn fire_window(e: &Effect, prev: Option<f32>, now: f32, hz: f32) -> Option<LoopWindow> {
+    let (start, end) = (e.start as f32, e.end as f32);
+    if e.smoke || now < start || now >= end || prev.is_some_and(|t| t >= start) {
+        return None;
+    }
+    Some(LoopWindow { age: (now - start) / hz, left: (end - now) / hz })
+}
+
+/// A missing previous tick means the old sinks were cleared, e.g. after a seek.
+pub fn ambience(d: &Demo, prev: Option<f32>, now: f32, eye: Vec3, right: Vec3, speed: f32) {
+    let Some(tx) = AUDIO.get() else { return };
+    if let Ok(mut listener) = LISTENER.lock() {
+        *listener = (eye, right);
+    }
+    for e in &d.effects {
+        if let Some(window) = fire_window(e, prev, now, d.hz) {
+            let _ = tx.send(Cmd::Play {
+                events: vec!["Inferno.Loop".into()], pos: e.pos.into(), eye, right, own: false,
+                speed, seed: e.start as usize, window: Some(window),
+            });
+        }
+    }
+}
+
+/// Read interleaved frames directly from the decode cache. Looping and seeking
+/// never allocate a buffer proportional to an effect's lifetime.
+struct Clip {
+    samples: Arc<[f32]>,
+    channels: u16,
+    rate: u32,
+    cursor: usize,
+    remaining: usize,
+}
+
+impl Clip {
+    fn new(samples: Arc<[f32]>, channels: u16, rate: u32, window: Option<LoopWindow>) -> Self {
+        let ch = channels as usize;
+        let frames = samples.len() / ch;
+        let (cursor, remaining) = match window {
+            Some(w) if frames > 0 => (
+                ((w.age * rate as f32).round() as usize % frames) * ch,
+                ((w.left * rate as f32).round() as usize).saturating_mul(ch),
+            ),
+            _ => (0, frames * ch),
+        };
+        Self { samples, channels, rate, cursor, remaining }
+    }
+}
+
+impl Iterator for Clip {
+    type Item = f32;
+    fn next(&mut self) -> Option<f32> {
+        if self.remaining == 0 { return None }
+        let sample = self.samples[self.cursor];
+        self.cursor += 1;
+        if self.cursor == self.samples.len() { self.cursor = 0; }
+        self.remaining -= 1;
+        Some(sample)
+    }
+}
+
+impl Source for Clip {
+    fn current_frame_len(&self) -> Option<usize> { None }
+    fn channels(&self) -> u16 { self.channels }
+    fn sample_rate(&self) -> u32 { self.rate }
+    fn total_duration(&self) -> Option<Duration> { None }
+}
+
+fn stereo(pos: Vec3, eye: Vec3, right: Vec3, volume: f32, own: bool) -> [f32; 2] {
+    let to = pos - eye;
+    let dist = to.length();
+    let gain = if own { 0.9 } else { volume.min(1.3) / (1. + (dist / 520.).powf(1.6)) };
+    let pan = if own || dist < 1. { 0. } else { to.normalize().dot(right).clamp(-1., 1.) * 0.8 };
+    [1. - pan, 1. + pan].map(|v| v.sqrt() * gain * 0.6)
 }
 
 struct Event {
@@ -172,7 +257,7 @@ fn run(dir: PathBuf, rx: Receiver<Cmd>, benchmark: bool) -> anyhow::Result<usize
             }
             continue;
         }
-        let Cmd::Play { events: names, pos, eye, right, own, speed, seed } = cmd else {
+        let Cmd::Play { events: names, pos, eye, right, own, speed, seed, window } = cmd else {
             sinks.clear();
             continue;
         };
@@ -213,12 +298,10 @@ fn run(dir: PathBuf, rx: Receiver<Cmd>, benchmark: bool) -> anyhow::Result<usize
         if log {
             eprintln!("sound {} -> {file}", names[0]);
         }
-        let gain = if music { 0.32 } else if own { 0.9 } else { volume.min(1.3) / (1. + (dist / 520.).powf(1.6)) };
-        if gain < 0.015 {
+        let levels = stereo(pos, eye, right, volume, own);
+        if !music && window.is_none() && levels[0].max(levels[1]) < 0.009 {
             continue;
         }
-        let pan = if music || own || dist < 1. { 0. } else { to.normalize().dot(right).clamp(-1., 1.) * 0.8 };
-        let (l, r) = (((1. - pan) * 0.5).sqrt() * 1.41, ((1. + pan) * 0.5).sqrt() * 1.41);
         let sink = if let Some((_, out)) = &output {
             let Ok(sink) = Sink::try_new(out) else { continue };
             sink
@@ -238,11 +321,22 @@ fn run(dir: PathBuf, rx: Receiver<Cmd>, benchmark: bool) -> anyhow::Result<usize
             for (i,frame) in samples.rchunks_exact_mut(ch as usize).take(rate as usize/3).enumerate() {
                 for sample in frame { *sample *= 3.*i as f32/rate as f32; }
             }
-            sink.set_volume(gain);
+            sink.set_volume(0.32);
             sink.append(SamplesBuffer::new(ch, rate, samples));
         } else {
-            let src = SamplesBuffer::new(ch, rate, data.to_vec());
-            sink.append(rodio::source::ChannelVolume::new(src, vec![l * gain * 0.6, r * gain * 0.6]));
+            let src = Clip::new(data, ch, rate, window);
+            let spatial = rodio::source::ChannelVolume::new(src, levels.to_vec());
+            if window.is_some() {
+                sink.append(spatial.periodic_access(Duration::from_millis(25), move |s| {
+                    if let Ok(listener) = LISTENER.try_lock() {
+                        let [l, r] = stereo(pos, listener.0, listener.1, volume, false);
+                        s.set_volume(0, l);
+                        s.set_volume(1, r);
+                    }
+                }));
+            } else {
+                sink.append(spatial);
+            }
         }
         sinks.retain(|s| !s.empty());
         if sinks.len() >= 48 {
@@ -391,6 +485,10 @@ pub fn cues(d: &Demo, map: &crate::surfaces::Surfaces) -> Vec<Cue> {
     for e in &d.effects {
         let events: &[&str] = if e.smoke { &["BaseSmokeEffect.Sound", "SmokeGrenade.Detonate", "Smoke.Emit"] } else { &["Molotov.Start", "Inferno.Start"] };
         out.push(Cue { local: false, tick: e.start, events: events.iter().map(|s| s.to_string()).collect(), pos: e.pos.into(), owner: 0 });
+        if e.end > e.start {
+            let end = if e.smoke { "SmokeGrenade.Clear" } else { "Inferno.FadeOut" };
+            out.push(Cue { local: false, tick: e.end, events: vec![end.into()], pos: e.pos.into(), owner: 0 });
+        }
     }
     for (tick, event, pos) in &d.bomb {
         let events: &[&str] = match event.as_str() {
@@ -430,6 +528,27 @@ pub fn cues(d: &Demo, map: &crate::surfaces::Surfaces) -> Vec<Cue> {
 mod tests {
     use super::*;
     #[test]
+    fn seeking_into_fire_resumes_once_and_stops_at_end() {
+        let e = Effect { start: 64, end: 384, pos: [0.; 3], smoke: false };
+        assert_eq!(fire_window(&e, Some(63.), 64., 64.), Some(LoopWindow { age: 0., left: 5. }));
+        assert_eq!(fire_window(&e, Some(64.), 65., 64.), None);
+        assert_eq!(fire_window(&e, None, 384., 64.), None);
+        let window = fire_window(&e, None, 272., 64.);
+        assert_eq!(window, Some(LoopWindow { age: 3.25, left: 1.75 }));
+        let samples = Arc::from([1., 2., 3., 4., 5., 6., 7., 8.]);
+        let clip = Clip::new(samples, 2, 4, window);
+        assert_eq!(clip.collect::<Vec<_>>(), [3.,4.,5.,6.,7.,8.,1.,2.,3.,4.,5.,6.,7.,8.]);
+    }
+
+    #[test]
+    fn turning_reverses_stereo_and_distance_reduces_volume() {
+        let [l, r] = stereo(Vec3::Y, Vec3::ZERO, Vec3::Y, 1., false);
+        assert!(l < r);
+        assert_eq!(stereo(Vec3::Y, Vec3::ZERO, -Vec3::Y, 1., false), [r, l]);
+        assert!(stereo(Vec3::Y * 2000., Vec3::ZERO, Vec3::Y, 1., false)[1] < r * 0.2);
+    }
+
+    #[test]
     #[ignore = "Set CS2_GAME_DIR and DUST_MUTE to check installed audio"]
     fn installed_audio_variants() -> anyhow::Result<()> {
         assert!(std::env::var_os("DUST_MUTE").is_some());
@@ -438,11 +557,12 @@ mod tests {
             ("Weapon_AK47.Single",100.), ("Weapon_AK47.Single",2400.),
             ("CT_Sand.StepLeft",0.), ("T_Wood.StepLeft",0.), ("Land_SolidMetal.StepLeft",0.),
             ("Music.StartRound.valve_cs2_01",0.), ("Music.WonRound.valve_cs2_01",0.),
-            ("Music.LostRound.valve_cs2_01",0.)
+            ("Music.LostRound.valve_cs2_01",0.), ("Inferno.Loop",0.),
+            ("Inferno.FadeOut",0.), ("SmokeGrenade.Clear",0.)
         ];
         for (name,distance) in names {
             tx.send(Cmd::Play { events:vec![name.into()], pos: Vec3::X*distance,
-                eye:Vec3::ZERO, right:Vec3::Y, own:false, speed:1.,seed:0 })?;
+                eye:Vec3::ZERO, right:Vec3::Y, own:false, speed:1.,seed:0, window:None })?;
         }
         drop(tx);
         let count = run(std::env::var_os("CS2_GAME_DIR").unwrap().into(),rx,false)?;
