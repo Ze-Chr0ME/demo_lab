@@ -7,20 +7,55 @@ use eframe::egui::{self, Align2, Color32 as Color, Pos2, Rect, Stroke, pos2, vec
 use glam::{Mat4, Vec3, Vec4Swizzles};
 use std::collections::HashMap;
 
-/// Each trail point stays this long after the grenade passed it: in he_molly the molotov
-/// trail near the thrower (2274) is there at 2410 and gone by 2440; sm4 keeps 13140 at 13300.
-pub const TRAIL_SECONDS: f32 = 2.5;
+/// Each trail point stays this long, fading out (alpha and width) over the last TRAIL_FADE
+/// seconds. sm4 (static camera) shows the smoke thrown at 13043 whole at 13280, its oldest
+/// part faint at 13320, only the part after the bounce (~13100) at 13360, the last few
+/// samples (~13165) at 13400 and nothing at 13440.
+pub const TRAIL_SECONDS: f32 = 4.3;
+const TRAIL_FADE: f32 = 0.6;
 
-/// Side of the thrower of each flight: the player nearest to its first sample.
-pub fn trail_sides(d: &Demo) -> HashMap<i32, bool> {
+/// A line `color` along its middle fading linearly to nothing `half` px either side, as one
+/// mesh (no stacked strokes at the joins; miters capped at twice the width).
+fn soft_line(points: &[Pos2], half: f32, color: Color) -> egui::Mesh {
+    let mut mesh = egui::Mesh::default();
+    let n = points.len();
+    let dir = |i: usize| (points[(i + 1).min(n - 1)] - points[i.saturating_sub(1)]).normalized();
+    for i in 0..n {
+        let d = dir(i);
+        // Widen the joins by the half-angle (the miter), up to twice.
+        let cos = if i == 0 || i == n - 1 { 1. } else { d.dot((points[i] - points[i - 1]).normalized()).max(0.5) };
+        let side = d.rot90() * (half / cos);
+        mesh.colored_vertex(points[i] + side, Color::TRANSPARENT);
+        mesh.colored_vertex(points[i], color);
+        mesh.colored_vertex(points[i] - side, Color::TRANSPARENT);
+    }
+    for i in 0..n as u32 - 1 {
+        let (a, b) = (3 * i, 3 * i + 3);
+        mesh.add_triangle(a, a + 1, b);
+        mesh.add_triangle(a + 1, b + 1, b);
+        mesh.add_triangle(a + 1, a + 2, b + 1);
+        mesh.add_triangle(a + 2, b + 2, b + 1);
+    }
+    mesh
+}
+
+/// CS2 starts a trail this long after the grenade leaves the hand (he_molly 2196: the HE
+/// thrown at 2087 is drawn from 2093 on; sm4: no rise from the hand at 13043-13047).
+const TRAIL_SKIP: f32 = 0.09;
+
+/// Side of the thrower of each flight (the player nearest to its first sample) and the
+/// flight's first tick.
+pub fn trail_sides(d: &Demo) -> HashMap<i32, (bool, i32)> {
     let mut sides = HashMap::new();
     for &(tick, pos, _, id) in &d.flights {
         sides.entry(id).or_insert_with(|| {
-            d.tracks
+            let ct = d
+                .tracks
                 .iter()
                 .filter_map(|t| t.at(tick as f32).filter(|p| p.hp > 0))
                 .min_by(|a, b| a.eyes().distance_squared(pos.into()).total_cmp(&b.eyes().distance_squared(pos.into())))
-                .is_some_and(|p| p.ct)
+                .is_some_and(|p| p.ct);
+            (ct, tick)
         });
     }
     sides
@@ -41,8 +76,11 @@ impl Viewer {
         let lo = f.partition_point(|s| (s.0 as f32) < self.t - life);
         let hi = f.partition_point(|s| s.0 as f32 <= self.t);
         let mut lines: HashMap<i32, Vec<(i32, Vec3)>> = HashMap::new();
+        let skip = TRAIL_SKIP * self.d.hz;
         for &(tick, pos, _, id) in &f[lo..hi] {
-            lines.entry(id).or_default().push((tick, pos.into()));
+            if self.trail_sides.get(&id).is_none_or(|&(_, start)| (tick - start) as f32 >= skip) {
+                lines.entry(id).or_default().push((tick, pos.into()));
+            }
         }
         let s = rect.height() / 900.;
         for (id, mut points) in lines {
@@ -53,27 +91,52 @@ impl Viewer {
                 let k = ((self.t - last as f32) / (next.0 - last) as f32).clamp(0., 1.);
                 points.push((last, at.lerp(next.1.into(), k)));
             }
-            let ct = self.trail_sides.get(&id).copied().unwrap_or(true);
-            let (glow, core) = if ct {
-                (Color::from_rgba_unmultiplied(110, 150, 255, 70), Color::from_rgb(222, 234, 255))
+            let ct = self.trail_sides.get(&id).is_none_or(|s| s.0);
+            // CS2 (1600x900): a ~5 px core, light blue for CT (he_molly 2196: 165, 198, 244)
+            // and yellow for T (sm4 13240: 255, 250, 125), in an additive halo that adds
+            // about +45 blue 3 px out, +26 at 7 px and +9 at 11 px over a dark wall: linear
+            // from the center to 0 at 15 px (the T halo adds under +15 over the smoke).
+            let (core, halo) = if ct {
+                (Color::from_rgb(165, 200, 245), [35., 52., 71.])
             } else {
-                (Color::from_rgba_unmultiplied(245, 205, 60, 70), Color::from_rgb(255, 238, 140))
+                (Color::from_rgb(255, 250, 125), [25., 22., 6.])
             };
+            // Runs of on-screen points with the same fade step share one polyline.
+            let steps = 6.;
             let mut run: Vec<Pos2> = Vec::new();
-            let flush = |run: &mut Vec<Pos2>| {
-                if run.len() > 1 {
-                    paint.add(egui::Shape::line(run.clone(), Stroke::new(4.5 * s, glow)));
-                    paint.add(egui::Shape::line(run.clone(), Stroke::new(1.6 * s, core)));
+            let mut level = -1.;
+            let flush = |run: &mut Vec<Pos2>, k: f32| {
+                if run.len() > 1 && k > 0. {
+                    let [r, g, b] = halo.map(|c| (c * k) as u8);
+                    paint.add(soft_line(run, 15. * s * k, Color::from_rgba_premultiplied(r, g, b, 0)));
+                    paint.add(egui::Shape::line(run.clone(), Stroke::new(5. * s * k.sqrt(), core.gamma_multiply(k))));
                 }
-                run.clear();
             };
-            for (_, p) in points {
+            for (tick, p) in points {
+                let age = (self.t - tick as f32) / self.d.hz;
+                let k = (((TRAIL_SECONDS - age) / TRAIL_FADE).clamp(0., 1.) * steps).ceil() / steps;
                 match project(vp, rect, p) {
-                    Some(q) => run.push(q),
-                    None => flush(&mut run),
+                    Some(q) => {
+                        if k != level {
+                            if let Some(&last) = run.last() {
+                                flush(&mut run, level);
+                                run.clear();
+                                run.push(last);
+                            }
+                            level = k;
+                        }
+                        // Sub-pixel steps (a grenade at rest) would stack the additive halo.
+                        if run.last().is_none_or(|l| l.distance(q) >= 1.5 * s) {
+                            run.push(q);
+                        }
+                    }
+                    None => {
+                        flush(&mut run, level);
+                        run.clear();
+                    }
                 }
             }
-            flush(&mut run);
+            flush(&mut run, level);
         }
     }
 

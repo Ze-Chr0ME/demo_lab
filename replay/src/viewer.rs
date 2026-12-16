@@ -58,7 +58,8 @@ pub struct Viewer {
     scores: stats::History,
     impacts: Vec<crate::impacts::Impact>,
     shots: Option<Shots>,
-    trail_sides: std::collections::HashMap<i32, bool>,
+    /// Per flight: thrower side (CT) and first tick.
+    trail_sides: std::collections::HashMap<i32, (bool, i32)>,
 }
 /// DUST_SHOTS=<dir> with DUST_SHOT_TICKS=a,b,c: paused screenshots at fixed ticks, then exit.
 struct Shots {
