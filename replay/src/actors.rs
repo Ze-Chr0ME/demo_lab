@@ -85,10 +85,7 @@ let mut inside = false;
             }
         }
     }
-    let first = d.flights.partition_point(|p| p.0 < tick);
-    for (_, pos) in d.flights[first..].iter().take_while(|p| p.0 == tick) {
-        scene.oval(Vec3::from(*pos), 3.2, 3.2, [240, 212, 90])
-    }
+    // Grenade projectiles are drawn with their game models by models::Library.
     if let Some((_, event, pos)) = d
         .bomb
         .iter()

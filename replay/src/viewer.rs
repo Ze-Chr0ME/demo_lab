@@ -418,7 +418,20 @@ H   Cinema   ·   F11   Fullscreen";
                 } else {
                     self.d.tracks[self.player].at(self.t)
                 };
-                if std::env::var_os("DUST_BENCH_CHASE").is_some()
+                if std::env::var("DUST_BENCH_CHASE").is_ok_and(|v| v == "nade") && !self.d.flights.is_empty() {
+                    // Follow a grenade: pick a throw, step through its flight.
+                    let f = &self.d.flights;
+                    let s = &f[((i / 90) * 7919) % f.len()];
+                    let path: Vec<_> = f.iter().filter(|p| p.3 == s.3 && (p.0 - s.0).abs() < 64 * 6).collect();
+                    let k = path[(i % 90 * path.len() / 90).min(path.len() - 1)];
+                    self.t = k.0 as f32;
+                    if let Some(mut c) = self.d.tracks[0].at(self.d.tracks[0].poses[0].tick as f32) {
+                        c.xyz = (Vec3::from(k.1) + Vec3::new(-45., -20., 2.) - Vec3::Z * c.eye).into();
+                        c.yaw = 24.;
+                        c.pitch = 0.;
+                        self.free = Some(c);
+                    }
+                } else if std::env::var_os("DUST_BENCH_CHASE").is_some()
                     && let Some(mut c) = subject
                 {
                     // Debug chase camera: look at the killer's body from behind-right.
@@ -709,6 +722,7 @@ mod tests {
                 flashes: vec![],
                 bomb: vec![],
                 flights: vec![],
+                drops: vec![],
             },
             false,
         )

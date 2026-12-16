@@ -268,6 +268,18 @@ impl Library{
             }
         }
         self.bodies(d,t,poses,&mut draws);
+        // Grenades in flight, interpolated between this tick's and the next tick's samples.
+        let now=d.flights.partition_point(|p|p.0<t as i32);
+        let here=&d.flights[now..now+d.flights[now..].partition_point(|p|p.0<=t as i32)];
+        let next=&d.flights[now+here.len()..];
+        let f=t.fract();
+        for (_,pos,kind,id) in here{
+            let Some(item)=self.items.get(crate::demo::GRENADES[*kind as usize]) else{continue};
+            let mut p=Vec3::from(*pos);
+            if let Some(n)=next.iter().take_while(|n|n.0==t as i32+1).find(|n|n.3==*id){p=p.lerp(Vec3::from(n.1),f)}
+            let spin=t/d.hz*11.+*id as f32;
+            draws.push(item.mesh.draw(Mat4::from_translation(p)*Mat4::from_rotation_z(spin*0.37)*Mat4::from_rotation_y(spin),&[],false));
+        }
         let tick=t as i32;
         for g in d.drops.iter().take_while(|g|g.start<=tick){
             if tick>=g.end{continue}

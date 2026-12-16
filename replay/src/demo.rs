@@ -89,6 +89,13 @@ pub struct Effect {
     pub pos: [f32; 3],
     pub smoke: bool,
 }
+/// Grenade model ids (weapons/models/grenade/<id>/), indexed by flight kind.
+pub const GRENADES: [&str; 6] = ["smokegrenade", "flashbang", "hegrenade", "molotov", "incendiary", "decoy"];
+fn grenade_kind(t: &str) -> u8 {
+    let t = t.to_ascii_lowercase();
+    if t.contains("smoke") { 0 } else if t.contains("flash") { 1 } else if t.contains("molotov") { 3 }
+    else if t.contains("inc") { 4 } else if t.contains("decoy") { 5 } else { 2 }
+}
 /// Something lying on the ground: a dropped weapon or grenade, a defuse kit, or the C4.
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Drop {
@@ -110,7 +117,8 @@ pub struct Demo {
     pub shots: Vec<(i32, u64)>,
     pub flashes: Vec<(i32, u64, f32)>,
     pub bomb: Vec<(i32, String, [f32; 3])>,
-    pub flights: Vec<(i32, [f32; 3])>,
+    /// Grenade flight samples: tick, position, kind (index into GRENADES), entity id.
+    pub flights: Vec<(i32, [f32; 3], u8, i32)>,
     pub drops: Vec<Drop>,
 }
 // Convert each keyframe segment as it decodes. Keeping millions of full PlayerState
@@ -178,7 +186,7 @@ impl Demo {
             use std::hash::{DefaultHasher, Hash, Hasher};
             let mut h = DefaultHasher::new();
             (path.canonicalize().ok(), meta.len(), meta.modified().ok()).hash(&mut h);
-            d.cache_dir().join(format!("v3-{:016x}.bin", h.finish()))
+            d.cache_dir().join(format!("v4-{:016x}.bin", h.finish()))
         });
         if let Some(file) = &cache
             && let Ok(raw) = fs::read(file)
@@ -276,7 +284,7 @@ impl Demo {
         let mut flights: Vec<_> = projectiles
             .grenades
             .iter()
-            .map(|s| (s.tick, [s.x, s.y, s.z]))
+            .map(|s| (s.tick, [s.x, s.y, s.z], grenade_kind(&s.grenade_type), s.entity_id))
             .collect();
         flights.sort_unstable_by_key(|s| s.0);
         let mut players = HashMap::new();
