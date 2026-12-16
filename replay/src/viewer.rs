@@ -296,6 +296,7 @@ impl Viewer {
     /// position and angles, without the viewmodel, and the body falls in front of it.
     /// Returns that pose and the seconds since death, within the current round.
     fn death_cam(&self) -> Option<(Pose, f32)> {
+        const DEATH_CAM_BACK: f32 = 50.;
         let track = &self.d.tracks[self.player];
         if track.at(self.t).is_some_and(|p| p.hp > 0) {
             return None;
@@ -306,14 +307,20 @@ impl Viewer {
             return None;
         }
         let mut p = *last;
-        // The demo keeps recording the dead pawn's view angles: CS2's death cam turns with them.
+        // The demo keeps recording the dead pawn's view angles: CS2's death cam turns with
+        // their yaw (the pitch stays near level, below).
         if let Some(now) = track.at(self.t) {
             p.yaw = now.yaw;
-            p.pitch = now.pitch;
         }
         p.scoped = false;
         p.punch = None;
         p.fov = 90.;
+        // CS2 pulls the camera back behind the falling body at eye height, nearly level
+        // (area5/death 13690: the torso fills a third of the width, the far door sits just
+        // above the center).
+        let flat = glam::Vec2::from_angle(p.yaw.to_radians()) * DEATH_CAM_BACK;
+        p.xyz = [p.xyz[0] - flat.x, p.xyz[1] - flat.y, p.xyz[2]];
+        p.pitch = 5.;
         Some((p, (self.t - last.tick as f32) / self.d.hz))
     }
     /// POV damage intensity in [0, 1], decaying over `secs`.
