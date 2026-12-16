@@ -149,7 +149,7 @@ impl Skeleton{
 }
 pub struct Assets {pub buffers:Buffers,pub library:Library}
 pub struct Library {
-    world:Skeleton,view:Skeleton,agents:[Agent;2],movement:Vec<Locomotion>,items:HashMap<String,Item>,
+    world:Skeleton,view:Skeleton,agents:[Agent;2],custom:HashMap<u16,std::sync::Arc<Agent>>,movement:Vec<Locomotion>,items:HashMap<String,Item>,
     /// CS2's shared world-model death clips; bodies hold the last frame until round end.
     deaths:Vec<Clip>,
 }
@@ -182,20 +182,104 @@ fn item_graph(group:&str,kind:&str,id:&str)->String{
     };
     format!("animation/graphs/{group}/{group}{suffix}.vnmgraph")
 }
+// Valve splits the item catalog across multiple "items" sections. Read only
+// top-level item IDs with a model_player field pointing at an installed agent.
+fn agent_paths(catalog: &str) -> HashMap<u16, &str> {
+    let mut paths = HashMap::new();
+    let mut id = None;
+    for line in catalog.lines() {
+        let mut tokens = line.split('"').skip(1).step_by(2);
+        let Some(key) = tokens.next() else { continue };
+        match tokens.next() {
+            None => id = key.parse::<u16>().ok(),
+            Some(path) if key == "model_player" && (path.starts_with("agents/models/tm_") || path.starts_with("agents/models/ctm_")) => {
+                if let Some(def) = id.take() { paths.insert(def, path); }
+            }
+            _ => {}
+        }
+    }
+    paths
+}
+
+// Some agents have an extra scalar TEXCOORD (DXGI R32_FLOAT). heatel 0.2
+// rejects it even though we only need UV0. Treat that unused 4-byte lane as
+// RGBA8 extra data in the in-memory KV3 v5 CTRL. Vertex data stays untouched.
+fn agent_model(mut bytes: Vec<u8>) -> Result<Model> {
+    let resource = Resource::parse(&bytes)?;
+    match Model::read(&resource) {
+        Ok(model) => return Ok(model),
+        Err(e) if e.to_string().contains("TEXCOORD format 41") => {}
+        Err(e) => return Err(e.into()),
+    }
+    let index = resource.blocks().iter().position(|b| b.kind == *b"CTRL").context("Missing CTRL")?;
+    let ctrl = resource.bytes(&resource.blocks()[index]);
+    let read = |b: &[u8], i: usize| u32::from_le_bytes(b[i..i+4].try_into().unwrap()) as usize;
+    let n = |i| read(ctrl,i);
+    ensure!(ctrl.len() >= 120 && &ctrl[..4] == b"\x053VK" && n(20)==1 && n(56)==0
+        && n(72)<1<<20 && n(80)<1<<20 && 120+n(76)+n(84)==ctrl.len(), "Unknown agent CTRL layout");
+    let start = 120+n(76);
+    let strings = lz4_flex::block::decompress(&ctrl[120..start],n(72))?;
+    let key = |name:&[u8]| strings.split(|&b| b==0).position(|s| s==name).context("Missing layout field");
+    let (format,offset) = (key(b"m_Format")?,key(b"m_nOffset")?);
+    let mut values = lz4_flex::block::decompress(&ctrl[start..],n(80))?;
+    let lane = (n(108)*4+n(88).next_multiple_of(2)+n(92)*2).next_multiple_of(4);
+    let ints = values.get_mut(lane..lane+n(96)*4).context("Missing CTRL integer lane")?;
+    for i in (0..ints.len().saturating_sub(11)).step_by(4) {
+        if read(ints,i)==format && read(ints,i+4)==41 && read(ints,i+8)==offset {
+            ints[i+4]=28;
+        }
+    }
+    let packed = lz4_flex::block::compress(&values);
+    let mut patched = ctrl[..start].to_vec();
+    let put = |b:&mut [u8],i:usize,x:usize| b[i..i+4].copy_from_slice(&(x as u32).to_le_bytes());
+    put(&mut patched,52,n(76)+packed.len());
+    put(&mut patched,84,packed.len());
+    patched.extend(packed);
+    let at = 8+read(&bytes,8)+12*index+4;
+    let size = bytes.len();
+    put(&mut bytes,at,size-at);
+    put(&mut bytes,at+4,patched.len());
+    put(&mut bytes,0,size+patched.len());
+    bytes.extend(patched);
+    Ok(Model::read(&Resource::parse(&bytes)?)?)
+}
+
 impl Assets{
     pub fn load(a:&Archive,textures:&mut Vec<String>)->Result<Self>{
         let world=Skeleton::load(a,"worldmodel")?;
         let view=Skeleton::load(a,"viewmodel")?;
         let movement=["rifle","pistol","knife"].iter().map(|v|Locomotion::load(a,v,world.rig.names.len()).with_context(||format!("Reading {v} movement graph"))).collect::<Result<Vec<_>>>()?;
         let mut buffers=Buffers::default();
-        let mut agent=|id:&str|->Result<_>{
-            let b=a.read(&format!("agents/models/{id}/{id}.vmdl"))?;
-            let model=Model::read(&Resource::parse(&b)?)?;
+        let mut agent=|path:&str|->Result<_>{
+            let model=agent_model(a.read(path)?)?;
             let body=buffers.append(a,&model,Some(&world.rig),textures,|s|s.starts_with("thirdperson_"))?;
             let hands=buffers.append(a,&model,Some(&view.rig),textures,|s|s.starts_with("firstperson_"))?;
             Ok(Agent{body,hands})
         };
-        let agents=[agent("tm_phoenix")?,agent("ctm_sas")?];
+        let agents=[agent("agents/models/tm_phoenix/tm_phoenix.vmdl")?,
+                    agent("agents/models/ctm_sas/ctm_sas.vmdl")?];
+        // The GL map and its immutable buffers are shared across demo opens.
+        let mut custom = HashMap::new();
+        if let Ok(bytes) = a.pak.read_file(&a.src,"scripts/items/items_game.txt") {
+            let catalog = String::from_utf8_lossy(&bytes);
+            let mut unique = HashMap::new();
+            for (id,path) in agent_paths(&catalog) {
+                if matches!(id,5036|5037) { continue }
+                if let Some(mesh) = unique.get(path) {
+                    custom.insert(id,std::sync::Arc::clone(mesh));
+                    continue;
+                }
+                match agent(path) {
+                    Ok(mesh) => {
+                        let mesh = std::sync::Arc::new(mesh);
+                        unique.insert(path,mesh.clone());
+                        custom.insert(id,mesh);
+                    }
+                    Err(e) => eprintln!("Agent {id} ({path}) unavailable: {e}"),
+                }
+            }
+        }
+        eprintln!("Loaded {} custom agents",custom.len());
         let main=a.kv("animation/graphs/worldmodel/worldmodel.vnmgraph")?;
         let base=strings(&main,"m_resources");
         let mut items=HashMap::new();
@@ -253,10 +337,15 @@ impl Assets{
             a.kv(&path).and_then(|v|Clip::parse(&v,world.rig.names.len())).map_err(|e|eprintln!("Skipping {path}: {e:#}")).ok()
         }).collect::<Vec<_>>();
         eprintln!("{} death clips",deaths.len());
-        Ok(Assets{buffers,library:Library{world,view,agents,movement,items,deaths}})
+        Ok(Assets{buffers,library:Library{world,view,agents,custom,movement,items,deaths}})
     }
 }
 impl Library{
+    fn agent(&self, d:&Demo, t:f32, player:u64, ct:bool) -> &Agent {
+        d.rounds[d.round_at(t)].agents.get(&player)
+            .and_then(|id| self.custom.get(id)).map(|a| a.as_ref())
+            .unwrap_or(&self.agents[ct as usize])
+    }
     /// Resolve authored clip markers once per demo. A cancelled reload or
     /// switch cannot emit the remaining markers of the abandoned action.
     pub fn animation_cues(&self, d: &Demo, cues: &mut Vec<crate::sound::Cue>) {
@@ -293,7 +382,7 @@ impl Library{
             let Some(p)=*p else{continue};
             let first=Some(i)==pov;
             if p.hp==0 || (first && p.scoped) || (!first && eye.distance_squared(p.eyes())<144.){continue}
-            let agent=&self.agents[p.ct as usize];
+            let agent=self.agent(d,t,d.tracks[i].id,p.ct);
             let name=&d.items[p.item as usize];
             let item=self.items.get(key(name,p.ct)).or_else(|| {
                 (name.starts_with("knife") || name == "bayonet").then(|| self.items.get(key("knife",p.ct))).flatten()
@@ -380,7 +469,7 @@ impl Library{
             let pose=clip.pose(phase);
             let globals=self.world.rig.global(&pose);
             let base=Mat4::from_rotation_translation(Quat::from_rotation_z(p.yaw.to_radians()),p.pos());
-            draws.push(self.agents[p.ct as usize].body.draw(base,&globals,false));
+            draws.push(self.agent(d,t,k.victim,p.ct).body.draw(base,&globals,false));
         }
     }
 }
@@ -392,7 +481,6 @@ fn apply(base:&mut [crate::anim::Joint],layer:&[crate::anim::Joint],additive:boo
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -402,6 +490,11 @@ mod tests {
         use std::path::Path;
         let d = Demo::load(Path::new(&std::env::var_os("DUST_TEST_DEMO").unwrap()))?;
         let w = crate::world::World::load(Path::new(&std::env::var_os("CS2_GAME_DIR").unwrap()))?;
+        let recorded: std::collections::BTreeSet<_> = d.rounds.iter().flat_map(|r| r.agents.values().copied()).collect();
+        eprintln!("Agent definitions: {recorded:?}");
+        for id in recorded {
+            assert!(matches!(id, 5036|5037) || w.models.library.custom.contains_key(&id), "Missing agent {id}");
+        }
         let mut cues = vec![];
         w.models.library.animation_cues(&d, &mut cues);
         assert!(cues.windows(2).all(|pair| pair[0].tick <= pair[1].tick));

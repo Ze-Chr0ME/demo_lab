@@ -79,6 +79,8 @@ impl Track {
 }
 #[derive(Serialize, Deserialize)]
 pub struct Round {
+    /// Controller SteamID to character item definition at freeze end (can change at halftime).
+    pub agents: HashMap<u64, u16>,
     pub num: i32,
     pub start: i32,
     pub live: i32,
@@ -210,6 +212,21 @@ impl Extend<PlayerState> for Segment {
     }
 }
 
+fn agents_at(parser: &Parser, tick: i32) -> Result<HashMap<u64, u16>> {
+    let ctx = parser.parse_to_tick(tick)?;
+    let mut agents = HashMap::new();
+    if let Some(schema) = ctx.serializers().get("CCSPlayerController") {
+        let steam = schema.resolve_field_key("m_steamID");
+        let character = schema.resolve_field_key("m_nPawnCharacterDefIndex");
+        for (_, entity) in ctx.entities().iter().filter(|(_,e)| e.class_name.as_ref() == "CCSPlayerController") {
+            if let Some(id) = entity.get_u64(steam).filter(|id| *id != 0)
+                && let Ok(def @ 1..=65534) = u16::try_from(entity.get_u32(character)) {
+                agents.insert(id, def);
+            }
+        }
+    }
+    Ok(agents)
+}
 impl Demo {
     pub fn load(path: &Path) -> Result<Self> {
         let now = Instant::now();
@@ -218,7 +235,7 @@ impl Demo {
             use std::hash::{DefaultHasher, Hash, Hasher};
             let mut h = DefaultHasher::new();
             (path.canonicalize().ok(), meta.len(), meta.modified().ok()).hash(&mut h);
-            d.cache_dir().join(format!("v8-{:016x}.bin", h.finish()))
+            d.cache_dir().join(format!("v9-{:016x}.bin", h.finish()))
         });
         if let Some(file) = &cache
             && let Ok(raw) = fs::read(file)
@@ -237,21 +254,26 @@ impl Demo {
         );
         let hz = parser.tickrate().round().clamp(1., 256.);
         let input = parser.player_stats_inputs_selected(None, awpy::EventDatasetSelection::ALL)?;
+        use rayon::prelude::*;
         let rounds: Vec<_> = input
             .rounds()
-            .iter()
+            .par_iter()
             .map(|r| {
                 let start = r.start_tick.or(r.freeze_end_tick).unwrap_or_default();
+                let live = r.freeze_end_tick.unwrap_or(start);
                 Round {
+                    agents: agents_at(&parser, live).unwrap_or_default(),
                     num: r.round_num,
                     start,
-                    live: r.freeze_end_tick.unwrap_or(start),
+                    live,
                     end: r.end_tick,
                     ct: r.winner == 3,
                 }
             })
             .collect();
         ensure!(!rounds.is_empty(), "No playable rounds found");
+        let agents: std::collections::BTreeSet<_> = rounds.iter().flat_map(|r| r.agents.values()).collect();
+        eprintln!("Recorded character definitions: {agents:?}");
         let first = rounds[0].start;
         let last = rounds.last().unwrap().end + (hz * 5.) as i32;
         let events = input.event_datasets();

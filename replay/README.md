@@ -55,8 +55,9 @@ uses VSync and stops continuous rendering when paused.
 Awpy decodes the demo into per-player tracks, rounds, events, item drops and projectile
 positions. The viewer interpolates recorded position and eye angles between ticks.
 
-**Models and animation.** Players use the installed agent models (Phoenix for T, SAS for CT)
-skinned on the GPU, driven by CS2's AnimGraph 2 locomotion graphs from demo velocity, stance,
+**Models and animation.** Players use the recorded character definition for each round, resolved
+through the installed item catalog. Missing definitions use Phoenix for T or SAS for CT.
+The bodies, first-person sleeves and gloves are skinned on the GPU, driven by CS2's AnimGraph 2 locomotion graphs from demo velocity, stance,
 air time and aim pitch, with draw, reload and shoot layers timed from demo events. True view
 shows the first-person arms, gloves and viewmodel animations. Weapons are the game's models
 (no skins). Dead players play one of CS2's death clips and stay down until the round ends.
@@ -68,8 +69,9 @@ raymarched volumes that sit on the ground and hide players. Molotovs and incendi
 with procedural flames over a growing area; HE grenades flash and leave smoke puffs; flashbangs
 burst, and a flashed POV whites out. Shots show muzzle flashes.
 
-**Lighting.** The map keeps its baked irradiance and sun shadows; nothing on the map is
-lit dynamically. Players, arms, bodies and items get a sun shadow map: a static map depth
+**Lighting.** The map combines baked irradiance and sun shadows with material normals
+and roughness. An ACES-like curve uses the global post-process white point and a fixed
+exposure within the map's range. Distance fog uses the map's cubemap fog settings. Players, arms, bodies and items get a sun shadow map: a static map depth
 pass, rendered once, shades them, and a per-frame player depth pass casts their shadows
 onto the map. The sun comes from Dust II's `light_environment`.
 

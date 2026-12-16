@@ -718,6 +718,7 @@ mod tests {
             .collect();
         let rounds = (1..=2)
             .map(|num| Round {
+                agents: Default::default(),
                 num,
                 start: num * 100,
                 live: num * 100 + 20,
