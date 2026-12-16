@@ -219,6 +219,85 @@ void main(){
     float alpha=1.-T;
     finalColor=vec4(mix(acc,vec3(0.91,0.87,0.80)*alpha,haze),alpha);
 }"#;
+const SPRITE_VERT: &str = r#"#version 330 core
+layout(location=0) in vec3 center;
+layout(location=1) in vec2 corner;
+layout(location=2) in vec4 params; // size, kind, age, seed
+layout(location=3) in float alpha;
+uniform mat4 vp;
+uniform vec3 right;
+uniform vec3 up;
+out vec2 uv;
+out vec4 p;
+out float a;
+void main(){
+    // Flames stand upright; glows and puffs face the camera.
+    vec3 u=params.y<0.5?vec3(0,0,1):up;
+    vec3 w=center+(right*corner.x+u*corner.y)*params.x;
+    gl_Position=vp*vec4(w,1);
+    uv=corner; p=params; a=alpha;
+}"#;
+const SPRITE_FRAG: &str = r#"#version 330 core
+in vec2 uv;
+in vec4 p;
+in float a;
+out vec4 finalColor;
+float hash(vec2 q){ return fract(sin(dot(q,vec2(127.1,311.7)))*43758.5453); }
+float noise(vec2 x){ vec2 i=floor(x),f=fract(x); f=f*f*(3.-2.*f);
+    return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y); }
+void main(){
+    float kind=p.y, age=p.z, seed=p.w;
+    if(kind<0.5){
+        // Flame: soft tongue licked upward by scrolling noise; hot core, orange body, dim tips.
+        vec2 q=vec2(uv.x,uv.y*0.5+0.5);
+        float n=noise(vec2(uv.x*2.5+seed,q.y*3.-age*6.))*0.55+noise(vec2(uv.x*6.-seed,q.y*7.-age*11.))*0.3+noise(vec2(uv.x*13.,q.y*14.-age*17.))*0.15;
+        float x=abs(uv.x+(n-0.5)*0.55*q.y);
+        float width=mix(0.62,0.05,pow(q.y,0.8));
+        float body=smoothstep(width,width*0.15,x)*smoothstep(0.0,0.18,q.y);
+        body*=smoothstep(1.0,0.35,q.y+(n-0.5)*0.5);
+        if(body<0.01) discard;
+        float heat=body*(1.-q.y*0.7);
+        vec3 col=mix(vec3(0.85,0.18,0.02),vec3(1.0,0.55,0.12),smoothstep(0.1,0.5,heat));
+        col=mix(col,vec3(1.0,0.9,0.6),smoothstep(0.55,0.9,heat));
+        finalColor=vec4(col*body*a,0.);
+    }else if(kind<1.5){
+        // Glow: additive radial bloom (explosion core, flashbang, muzzle flash).
+        float r=length(uv);
+        float g=exp(-r*r*5.)*1.2+exp(-r*r*40.)*1.5;
+        vec3 col=mix(vec3(1.,0.62,0.25),vec3(1.,0.97,0.9),seed);
+        finalColor=vec4(col*g*a,0.);
+    }else{
+        // Puff: soft grey smoke, alpha blended.
+        float r=length(uv)+(noise(uv*3.+seed)-0.5)*0.35;
+        float d=smoothstep(1.,0.3,r)*a;
+        if(d<0.01) discard;
+        vec3 col=vec3(0.38,0.36,0.34)*(0.8+0.4*noise(uv*5.-seed));
+        finalColor=vec4(col*d,d);
+    }
+}"#;
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct SpriteVertex {
+    center: [f32; 3],
+    corner: [f32; 2],
+    params: [f32; 4],
+    alpha: f32,
+}
+/// A camera-facing (or upright, for flames) effect quad. `kind`: 0 flame, 1 glow, 2 smoke puff.
+pub struct Sprite {
+    pub pos: Vec3,
+    pub size: f32,
+    pub kind: u8,
+    pub age: f32,
+    pub seed: f32,
+    pub alpha: f32,
+}
+struct Sprites {
+    program: gl::Program,
+    vao: gl::VertexArray,
+    buf: gl::Buffer,
+    u: [gl::UniformLocation; 3],
+}
 pub struct SmokeVolume {
     pub center: Vec3,
     pub radii: Vec3,
@@ -252,6 +331,7 @@ struct Shadow {
     size: i32,
 }
 pub struct Renderer {
+    sprites: Sprites,
     skin: Skin,
     smoke: Smoke,
     /// Map depth from the sun, rendered once, used only to shade dynamic models.
@@ -283,6 +363,7 @@ pub struct View {
     /// Debug: write this frame's pixels (u32 w, u32 h, RGBA rows bottom-up) to the path.
     pub capture: Option<std::path::PathBuf>,
     pub smokes: Vec<SmokeVolume>,
+    pub sprites: Vec<Sprite>,
 }
 
 fn planes(m: Mat4) -> [Vec4; 6] {
@@ -498,6 +579,21 @@ impl Renderer {
                 let u = ["vp", "center", "radii", "eye", "age", "seed"].map(|n| g.get_uniform_location(program, n).unwrap());
                 Smoke { program, vao, u }
             };
+            let sprites = {
+                let program = link(g, SPRITE_VERT, SPRITE_FRAG)?;
+                let vao = g.create_vertex_array().map_err(anyhow::Error::msg)?;
+                g.bind_vertex_array(Some(vao));
+                let buf = g.create_buffer().map_err(anyhow::Error::msg)?;
+                g.bind_buffer(gl::ARRAY_BUFFER, Some(buf));
+                let stride = size_of::<SpriteVertex>() as i32;
+                for (i, n, off) in [(0, 3, 0), (1, 2, 12), (2, 4, 20), (3, 1, 36)] {
+                    g.enable_vertex_attrib_array(i);
+                    g.vertex_attrib_pointer_f32(i, n, gl::FLOAT, false, stride, off);
+                }
+                g.bind_vertex_array(None);
+                let u = ["vp", "right", "up"].map(|n| g.get_uniform_location(program, n).unwrap());
+                Sprites { program, vao, buf, u }
+            };
             let shadow = |size: i32| -> Result<Shadow> {
                 let depth = g.create_texture().map_err(anyhow::Error::msg)?;
                 g.bind_texture(gl::TEXTURE_2D, Some(depth));
@@ -538,6 +634,7 @@ impl Renderer {
                 "Map upload failed ({err:#x}). OpenGL 4.2 with BPTC texture compression is required."
             );
             Ok(Arc::new(Self {
+                sprites,
                 skin,
                 smoke,
                 statics,
@@ -593,6 +690,40 @@ impl Renderer {
             }
             g.disable(gl::POLYGON_OFFSET_FILL);
             g.color_mask(true, true, true, true);
+        }
+    }
+    unsafe fn draw_sprites(&self, g: &gl::Context, v: &View) {
+        if v.sprites.is_empty() {
+            return;
+        }
+        let inv = v.vp.inverse();
+        let at = |x: f32, y: f32| inv.project_point3(Vec3::new(x, y, 0.5));
+        let right = (at(1., 0.) - at(-1., 0.)).normalize_or_zero();
+        let up = (at(0., 1.) - at(0., -1.)).normalize_or_zero();
+        let mut order: Vec<_> = v.sprites.iter().collect();
+        order.sort_by(|a, b| b.pos.distance_squared(v.eye).total_cmp(&a.pos.distance_squared(v.eye)));
+        let mut verts = Vec::with_capacity(order.len() * 6);
+        for s in order {
+            for c in [[-1., -1.], [1., -1.], [1., 1.], [-1., -1.], [1., 1.], [-1., 1.]] {
+                verts.push(SpriteVertex { center: s.pos.into(), corner: c, params: [s.size, s.kind as f32, s.age, s.seed], alpha: s.alpha });
+            }
+        }
+        unsafe {
+            let s = &self.sprites;
+            g.use_program(Some(s.program));
+            g.bind_vertex_array(Some(s.vao));
+            g.bind_buffer(gl::ARRAY_BUFFER, Some(s.buf));
+            g.buffer_data_u8_slice(gl::ARRAY_BUFFER, bytemuck::cast_slice(&verts), gl::STREAM_DRAW);
+            g.uniform_matrix_4_f32_slice(Some(&s.u[0]), false, &v.vp.to_cols_array());
+            g.uniform_3_f32(Some(&s.u[1]), right.x, right.y, right.z);
+            g.uniform_3_f32(Some(&s.u[2]), up.x, up.y, up.z);
+            g.enable(gl::BLEND);
+            g.blend_func(gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
+            g.depth_mask(false);
+            g.disable(gl::CULL_FACE);
+            g.draw_arrays(gl::TRIANGLES, 0, verts.len() as i32);
+            g.depth_mask(true);
+            g.disable(gl::BLEND);
         }
     }
     unsafe fn draw_smokes(&self, g: &gl::Context, v: &View) {
@@ -712,6 +843,7 @@ impl Renderer {
                 g.enable(gl::CULL_FACE);
                 for pass in [false, true] {
                     if pass {
+                        self.draw_sprites(g, v);
                         self.draw_smokes(g, v);
                         g.use_program(Some(self.skin.program));
                         g.bind_vertex_array(Some(self.skin.vao));

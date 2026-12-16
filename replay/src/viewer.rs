@@ -41,6 +41,7 @@ pub struct Viewer {
     bench: Option<Vec<f32>>,
     cues: Vec<crate::sound::Cue>,
     hud_ready: bool,
+    bursts: Vec<(i32, Vec3, u8)>,
 }
 impl Viewer {
     pub fn new(d: Demo, bench: bool) -> Self {
@@ -52,6 +53,7 @@ impl Viewer {
             .unwrap_or_default();
         let cues = if bench { vec![] } else { crate::sound::cues(&d) };
         Self {
+            bursts: actors::bursts(&d),
             hud_ready: false,
             cues,
             d,
@@ -467,8 +469,16 @@ H   Cinema   ·   F11   Fullscreen";
                     let path: Vec<_> = f.iter().filter(|p| p.3 == s.3 && (p.0 - s.0).abs() < 64 * 6).collect();
                     let k = path[(i % 90 * path.len() / 90).min(path.len() - 1)];
                     self.t = k.0 as f32;
+                    if std::env::var_os("DUST_BENCH_LANDED").is_some() {
+                        // Hold on the landing spot and watch what it does.
+                        let end = path.last().unwrap();
+                        self.t = end.0 as f32 + (i % 90) as f32 * self.d.hz / 45.;
+                    }
                     if let Some(mut c) = self.d.tracks[0].at(self.d.tracks[0].poses[0].tick as f32) {
-                        c.xyz = (Vec3::from(k.1) + Vec3::new(-45., -20., 2.) - Vec3::Z * c.eye).into();
+                        let at = if std::env::var_os("DUST_BENCH_LANDED").is_some() { path.last().unwrap().1 } else { k.1 };
+                        let back = if std::env::var_os("DUST_BENCH_LANDED").is_some() { Vec3::new(-260., -110., 90.) } else { Vec3::new(-45., -20., 2.) };
+                        c.xyz = (Vec3::from(at) + back - Vec3::Z * c.eye).into();
+                        if std::env::var_os("DUST_BENCH_LANDED").is_some() { c.pitch = 14.; }
                         c.yaw = 24.;
                         c.pitch = 0.;
                         self.free = Some(c);
@@ -563,6 +573,7 @@ H   Cinema   ·   F11   Fullscreen";
                             * Mat4::from_rotation_y(p.pitch.to_radians()),
                         sync_gpu: self.bench.is_some(),
                         smokes: actors::smokes(&self.d, self.t),
+                        sprites: actors::sprites(&self.d, self.t, &self.bursts),
                         capture: self.bench.as_ref().filter(|s| s.len() % 90 == 60).and_then(|s| {
                             let dir = std::env::var_os("DUST_CAPTURE")?;
                             Some(std::path::Path::new(&dir).join(format!("frame{}.rgba", s.len())))
