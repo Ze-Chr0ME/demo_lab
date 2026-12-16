@@ -234,6 +234,30 @@ pub fn cues(d: &Demo) -> Vec<Cue> {
             }
         }
     }
+    // Grenade bounces: where a flight's vertical velocity flips from falling to rising, or its
+    // horizontal direction turns sharply between consecutive samples.
+    {
+        let mut paths: HashMap<i32, Vec<(i32, Vec3, u8)>> = HashMap::new();
+        for &(tick, pos, kind, id) in &d.flights {
+            paths.entry(id).or_default().push((tick, pos.into(), kind));
+        }
+        for path in paths.values_mut() {
+            path.sort_by_key(|p| p.0);
+            for w in path.windows(3) {
+                let (a, b, c) = (w[0].1, w[1].1, w[2].1);
+                if w[2].0 - w[0].0 > 16 {
+                    continue;
+                }
+                let (v1, v2) = (b - a, c - b);
+                let flip = v1.z < -0.5 && v2.z > 0.2;
+                let turn = v1.truncate().length() > 2. && v2.truncate().length() > 1. && v1.truncate().normalize().dot(v2.truncate().normalize()) < 0.3;
+                if flip || turn {
+                    let ev = match w[1].2 { 0 => "SmokeGrenade.Bounce", 1 => "Flashbang.Bounce", 3 => "Molotov.Bounce", 4 => "IncGrenade.Bounce", 5 => "Flashbang.Bounce", _ => "HEGrenade.Bounce" };
+                    out.push(Cue { tick: w[1].0, events: vec![ev.into()], pos: b, owner: 0 });
+                }
+            }
+        }
+    }
     // Grenades: the last flight sample of each throw is where it went off.
     let mut ends: HashMap<i32, (i32, [f32; 3], u8)> = HashMap::new();
     for &(tick, pos, kind, id) in &d.flights {
