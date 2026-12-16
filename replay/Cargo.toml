@@ -17,6 +17,7 @@ serde = {version = "1", features = ["derive"]}
 bincode = "1.3"
 texture2ddecoder = "0.1.2"
 egui_extras = { version = "0.29.1", default-features = false, features = ["svg"] }
+lz4_flex = "0.14"
 rodio = { version = "0.19", default-features = false, features = ["wav", "symphonia-mp3"] }
 
 [profile.release]

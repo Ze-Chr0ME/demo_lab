@@ -37,6 +37,9 @@ uniform sampler2D irradiance;
 uniform sampler2D shadows;
 uniform sampler2DShadow players;
 uniform mat4 player_light;
+uniform samplerCube sky;
+uniform bool has_sky;
+uniform mat4 inv_vp;
 out vec4 finalColor;
 float shade(sampler2DShadow map, mat4 light, vec3 p, float bias, float texel){
     vec4 s=light*vec4(p,1);
@@ -66,6 +69,14 @@ float cloud(vec3 p){
 void main(){
     vec3 rgb=color.rgb;
     if(texcoord.z < -1900.){
+        if(has_sky){
+            vec4 a=inv_vp*vec4(local.xy,-1.,1.), b=inv_vp*vec4(local.xy,1.,1.);
+            vec3 d=normalize(b.xyz/b.w-a.xyz/a.w);
+            // Valve's cube faces line up with Source's Z-up axes directly.
+            vec3 c=texture(sky,d).rgb*1.7;
+            finalColor=vec4(sqrt(c/(1.+c))*1.12,1.);
+            return;
+        }
         float height=smoothstep(-0.15,0.82,texcoord.x);
         finalColor=vec4(mix(vec3(0.90,0.88,0.83),vec3(0.36,0.65,0.87),height),1.);
         return;
@@ -341,6 +352,8 @@ pub struct Renderer {
     /// Player-only depth from the sun, rendered every frame.
     players: Shadow,
     map_player_light: gl::UniformLocation,
+    map_inv_vp: gl::UniformLocation,
+    sky: Option<gl::Texture>,
     pub models: Library,
     program: gl::Program,
     matrix: gl::UniformLocation,
@@ -626,6 +639,26 @@ impl Renderer {
             g.use_program(Some(program));
             g.uniform_1_i32(g.get_uniform_location(program, "players").as_ref(), 4);
             let map_player_light = g.get_uniform_location(program, "player_light").unwrap();
+            let map_inv_vp = g.get_uniform_location(program, "inv_vp").unwrap();
+            g.uniform_1_i32(g.get_uniform_location(program, "sky").as_ref(), 5);
+            let sky = match &world.sky {
+                Some(cube) => {
+                    let t = g.create_texture().map_err(anyhow::Error::msg)?;
+                    g.active_texture(gl::TEXTURE5);
+                    g.bind_texture(gl::TEXTURE_CUBE_MAP, Some(t));
+                    let face = cube.data.len() / 6;
+                    for i in 0..6 {
+                        g.compressed_tex_image_2d(gl::TEXTURE_CUBE_MAP_POSITIVE_X + i as u32, 0, gl::COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT as i32, cube.w, cube.h, 0, face as i32, &cube.data[i * face..(i + 1) * face]);
+                    }
+                    for (k, v) in [(gl::TEXTURE_MIN_FILTER, gl::LINEAR), (gl::TEXTURE_MAG_FILTER, gl::LINEAR), (gl::TEXTURE_WRAP_S, gl::CLAMP_TO_EDGE), (gl::TEXTURE_WRAP_T, gl::CLAMP_TO_EDGE), (gl::TEXTURE_WRAP_R, gl::CLAMP_TO_EDGE)] {
+                        g.tex_parameter_i32(gl::TEXTURE_CUBE_MAP, k, v as i32);
+                    }
+                    g.enable(gl::TEXTURE_CUBE_MAP_SEAMLESS);
+                    Some(t)
+                }
+                None => None,
+            };
+            g.uniform_1_i32(g.get_uniform_location(program, "has_sky").as_ref(), sky.is_some() as i32);
             g.active_texture(gl::TEXTURE0);
             g.use_program(None);
             let err = g.get_error();
@@ -642,6 +675,8 @@ impl Renderer {
                 static_ready: false.into(),
                 players,
                 map_player_light,
+                map_inv_vp,
+                sky,
                 models: world.models.library,
                 program,
                 matrix,
@@ -787,6 +822,11 @@ impl Renderer {
             }
             g.use_program(Some(self.program));
             g.uniform_matrix_4_f32_slice(Some(&self.map_player_light), false, &player_light.to_cols_array());
+            g.uniform_matrix_4_f32_slice(Some(&self.map_inv_vp), false, &v.vp.inverse().to_cols_array());
+            if let Some(sky) = self.sky {
+                g.active_texture(gl::TEXTURE5);
+                g.bind_texture(gl::TEXTURE_CUBE_MAP, Some(sky));
+            }
             g.use_program(Some(self.skin.program));
             g.uniform_matrix_4_f32_slice(Some(&self.skin.static_light), false, &self.static_light.to_cols_array());
             g.uniform_matrix_4_f32_slice(Some(&self.skin.player_light), false, &player_light.to_cols_array());
