@@ -262,119 +262,110 @@ impl Viewer {
                 });
             });
         });
-        egui::TopBottomPanel::bottom("transport").show(ctx, |ui| {
+        egui::TopBottomPanel::bottom("transport")
+            .frame(egui::Frame::none().fill(Color::from_rgb(14, 16, 19)).inner_margin(egui::Margin::symmetric(0., 4.)))
+            .show(ctx, |ui| {
             ui.add_space(6.);
             self.timeline(ui);
             ui.add_space(7.);
         });
         open
     }
+    /// CS2 demo-playback panel: whole-match scrub bar with round dividers, winner marks and
+    /// kill ticks, then transport buttons, speed and the tick readout.
     fn timeline(&mut self, ui: &mut egui::Ui) {
-        let ri = self.d.round_at(self.t);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(" ROUNDS ").size(11.).strong().color(MUTED));
-            ui.spacing_mut().item_spacing.x = 3.;
-            egui::ScrollArea::horizontal()
-                .max_height(35.)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        for (i, r) in self.d.rounds.iter().enumerate() {
-                            let label = RichText::new(r.num.to_string()).color(team(r.ct)).strong();
-                            let button = egui::Button::new(label).selected(i == ri);
-                            let winner = if r.ct { "CT" } else { "T" };
-                            let resp = ui
-                                .add_sized([27., 24.], button)
-                                .on_hover_text(format!("Round {}   ·   {winner} win", r.num));
-                            if resp.clicked() {
-                                self.t = r.live as f32
-                            }
-                        }
-                    });
-                });
-        });
-        let ri = self.d.round_at(self.t);
-        let r = &self.d.rounds[ri];
-        let start = r.start as f32;
-        let stop = self
-            .d
-            .rounds
-            .get(ri + 1)
-            .map_or(self.d.end(), |n| n.start as f32);
-        let span = (stop - start).max(1.);
-        let (rect, res) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 31.), Sense::click_and_drag());
-        let bar = rect.shrink2(vec2(8., 13.));
-        if let Some(pos) = res.interact_pointer_pos() {
-            self.t = start + ((pos.x - bar.left()) / bar.width()).clamp(0., 1.) * span;
-        }
-        let x = |t: f32| bar.left() + bar.width() * ((t - start) / span).clamp(0., 1.);
-        let paint = ui.painter();
-        paint.rect_filled(bar, 3., Color::from_rgb(55, 67, 81));
-        paint.rect_filled(
-            Rect::from_min_max(bar.min, pos2(x(self.t), bar.bottom())),
-            3.,
-            ACCENT,
-        );
-        for k in self
-            .d
-            .kills
-            .iter()
-            .filter(|k| k.tick >= r.start && (k.tick as f32) < stop)
-        {
-            let mid = pos2(x(k.tick as f32), bar.center().y);
-            paint.line_segment(
-                [mid - vec2(0., 7.), mid + vec2(0., 7.)],
-                Stroke::new(2_f32, T),
-            );
-            if res.hover_pos().is_some_and(|p| (p.x - mid.x).abs() < 4.) {
-                let attacker = self.d.name(k.killer);
-                let victim = self.d.name(k.victim);
-                res.clone()
-                    .on_hover_text(format!("{attacker}   ›   {victim}   ·   {}", k.item));
-                if res.clicked() {
-                    self.t = (k.tick as f32 - 2. * self.d.hz).max(start);
-                    if let Some(i) = self.d.tracks.iter().position(|p| p.id == k.killer) {
-                        self.player = i;
-                        self.free = None;
-                    }
-                }
+        let d = &self.d;
+        let (first, last) = (d.rounds[0].start as f32, d.end());
+        let span = (last - first).max(1.);
+        let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::click_and_drag());
+        let bar = rect.shrink2(vec2(10., 11.));
+        let x = |t: f32| bar.left() + bar.width() * ((t - first) / span).clamp(0., 1.);
+        let paint = ui.painter().clone();
+        paint.rect_filled(bar, 1., Color::from_rgb(58, 62, 68));
+        paint.rect_filled(Rect::from_min_max(bar.min, pos2(x(self.t), bar.bottom())), 1., Color::from_rgb(214, 214, 214));
+        let ri = d.round_at(self.t);
+        for (i, r) in d.rounds.iter().enumerate() {
+            let x0 = x(r.start as f32);
+            if i > 0 {
+                paint.line_segment([pos2(x0, bar.top() - 4.), pos2(x0, bar.bottom() + 4.)], Stroke::new(1_f32, Color::from_black_alpha(200)));
+            }
+            let x1 = x(r.end as f32);
+            let win = if r.ct { hud::CT_TEXT } else { hud::T_TEXT };
+            paint.circle_filled(pos2(x1, bar.top() - 5.), 2.5, win);
+            if i == ri {
+                let next = d.rounds.get(i + 1).map_or(last, |n| n.start as f32);
+                paint.rect_stroke(Rect::from_min_max(pos2(x0, bar.top() - 2.), pos2(x(next), bar.bottom() + 2.)), 1., Stroke::new(1_f32, Color::from_white_alpha(90)));
             }
         }
-        paint.circle_filled(pos2(x(self.t), bar.center().y), 6., Color::WHITE);
-        let elapsed = clock((self.t - start) / self.d.hz);
-        let length = clock(span / self.d.hz);
-        let status = format!(
-            "R{:02}   {elapsed} / {length}   ·   Tick {:06}",
-            r.num, self.t as i32
-        );
+        let mut hovered = None;
+        for k in &d.kills {
+            let kx = x(k.tick as f32);
+            paint.line_segment([pos2(kx, bar.bottom() + 1.), pos2(kx, bar.bottom() + 6.)], Stroke::new(1_f32, Color::from_rgb(220, 70, 60)));
+            if res.hover_pos().is_some_and(|p| (p.x - kx).abs() < 2.5 && p.y > bar.center().y) {
+                hovered = Some((k.tick, k.killer, format!("{}   ›   {}   ·   {}", d.name(k.killer), d.name(k.victim), k.item)));
+            }
+        }
+        let hz = d.hz;
+        if let Some((tick, killer, tip)) = hovered {
+            res.clone().on_hover_text(tip);
+            if res.clicked() {
+                self.t = (tick as f32 - 2. * hz).max(first);
+                if let Some(i) = self.d.tracks.iter().position(|p| p.id == killer) {
+                    self.player = i;
+                    self.free = None;
+                }
+            }
+        } else if let Some(pos) = res.interact_pointer_pos() {
+            self.t = first + ((pos.x - bar.left()) / bar.width()).clamp(0., 1.) * span;
+        }
+        paint.circle_filled(pos2(x(self.t), bar.center().y), 5., Color::WHITE);
+
+        let ri = self.d.round_at(self.t);
+        let live = self.d.rounds[ri].live as f32;
+        let status = {
+            let (d, r) = (&self.d, &self.d.rounds[ri]);
+            format!("Round {}   {}   Tick {} / {}", r.num, clock((self.t - r.start as f32) / d.hz), self.t as i32, d.end() as i32)
+        };
         const SHORTCUTS: &str = "Space   Play / pause
 ← →   Seek 5 s   ·   Shift for one tick
 ↑ ↓   Round   ·   [ ]   Prev / next alive   ·   Tab   Scoreboard
 1–0   Player   ·   F   Free camera
-Click a gold mark to watch a kill
+Click a red tick to watch a kill
 H   Cinema   ·   F11   Fullscreen";
         ui.horizontal(|ui| {
-            let label = if self.playing {
-                "  Pause  "
-            } else {
-                "   Play   "
-            };
-            if ui.button(label).clicked() {
+            ui.add_space(6.);
+            ui.spacing_mut().item_spacing.x = 2.;
+            let glyph = |ui: &mut egui::Ui, s: &str, tip: &str| ui.add_sized([34., 26.], egui::Button::new(RichText::new(s).size(15.))).on_hover_text(tip).clicked();
+            if glyph(ui, "⏮", "Previous round   ·   ↓") {
+                let i = ri.saturating_sub(if self.t - live < self.d.hz * 2. { 1 } else { 0 });
+                self.t = self.d.rounds[i].live as f32;
+            }
+            if glyph(ui, "⏪", "Back 5 s   ·   ←") {
+                self.t -= self.d.hz * 5.;
+            }
+            if glyph(ui, if self.playing { "⏸" } else { "▶" }, "Play / pause   ·   Space") {
                 self.toggle_play()
             }
-            ui.label(RichText::new(status).monospace());
-            ui.separator();
-            for s in [0.25, 0.5, 1., 2., 4., 8.] {
-                if ui
-                    .selectable_label(self.speed == s, format!("{s}×"))
-                    .clicked()
-                {
-                    self.speed = s
+            if glyph(ui, "⏩", "Forward 5 s   ·   →") {
+                self.t += self.d.hz * 5.;
+            }
+            if glyph(ui, "⏭", "Next round   ·   ↑") {
+                if let Some(n) = self.d.rounds.get(ri + 1) {
+                    self.t = n.live as f32;
                 }
             }
+            ui.add_space(12.);
+            for sp in [0.25, 0.5, 1., 2., 4., 8.] {
+                let label = RichText::new(format!("{sp}x")).size(13.);
+                if ui.add_sized([40., 26.], egui::Button::new(label).selected(self.speed == sp)).clicked() {
+                    self.speed = sp
+                }
+            }
+            ui.add_space(14.);
+            ui.label(RichText::new(status).monospace().color(MUTED));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new("Shortcuts  ? ").color(MUTED))
-                    .on_hover_text(SHORTCUTS);
+                ui.add_space(8.);
+                ui.label(RichText::new("Shortcuts ?").color(MUTED)).on_hover_text(SHORTCUTS);
             });
         });
     }
