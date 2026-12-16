@@ -408,6 +408,17 @@ H   Cinema   ·   F11   Fullscreen";
                     .iter()
                     .position(|p| p.id == event.killer)
                     .unwrap_or(0);
+                if std::env::var_os("DUST_BENCH_CHASE").is_some()
+                    && let Some(mut c) = self.d.tracks[self.player].at(self.t)
+                {
+                    // Debug chase camera: look at the killer's body from behind-right.
+                    let (sn, cs) = c.yaw.to_radians().sin_cos();
+                    let back = c.pos() - Vec3::new(cs, sn, 0.) * 95. + Vec3::new(sn, -cs, 0.) * 35.;
+                    c.xyz = back.into();
+                    c.pitch = 14.;
+                    c.yaw -= 15.;
+                    self.free = Some(c);
+                }
             }
             if i == 990 {
                 let times = &mut samples[90..];
