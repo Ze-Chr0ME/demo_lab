@@ -53,6 +53,7 @@ pub struct Viewer {
     textures: hud::Textures,
     scores: stats::History,
     impacts: Vec<crate::impacts::Impact>,
+    scorches: Vec<crate::grenades::Scorch>,
     shots: Option<Shots>,
 }
 /// DUST_SHOTS=<dir> with DUST_SHOT_TICKS=a,b,c: paused screenshots at fixed ticks, then exit.
@@ -132,6 +133,7 @@ impl Viewer {
         }
         Self {
             impacts: vec![],
+            scorches: vec![],
             hud_ready: false,
             textures: hud::Textures::default(),
             scores: stats::History::new(&d),
@@ -161,6 +163,7 @@ impl Viewer {
         }
     }
     pub fn prepare_scene(&mut self, renderer: &Renderer) {
+        self.scorches = crate::grenades::Scorch::collect(&self.d, &renderer.surfaces);
         self.impacts = crate::impacts::collect(&self.d,&renderer.surfaces);
         self.cues = crate::sound::cues(&self.d, &renderer.surfaces);
         renderer.models.animation_cues(&self.d, &mut self.cues);
@@ -767,7 +770,7 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                 let smokes = actors::smokes(&self.d,self.t);
                 let mut sprites = actors::sprites(&self.d,self.t);
                 let mut lights = vec![];
-                crate::grenades::append(&mut sprites,&mut lights,&self.d,self.t);
+                crate::grenades::append(&mut sprites, &mut lights, &self.d, self.t, &self.scorches);
                 crate::impacts::append(&mut sprites,&self.impacts,&self.d,self.t,eye);
                 let smoked = smokes.iter().any(|m| m.contains(eye));
                 let draws=renderer.models.draws(&self.d,self.t,&poses,self.free.is_none().then_some(self.player),eye);

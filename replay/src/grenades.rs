@@ -10,6 +10,8 @@
 use crate::{demo::{Demo, Effect}, render::Sprite};
 use glam::Vec3;
 
+mod scorch;
+pub use scorch::Scorch;
 mod signals;
 
 /// Point light. Color is linear RGB already scaled by intensity.
@@ -104,8 +106,6 @@ fn he(o: &mut Out, lights: &mut Vec<Light>, pos: Vec3, a: f32, scale: f32) {
             }
         }
     }
-    // Scorch decal.
-    o.axis(14, pos + Vec3::Z * 1.5, Vec3::Z, 46. * scale, a, 3., 0.18 * (a / 0.15).min(1.) * (1. - (a - 25.) / 5.).clamp(0., 1.));
 }
 
 // Both groundfire_main_center systems lerp alpha to zero over 0.25 s
@@ -263,33 +263,19 @@ fn fire(o: &mut Out, lights: &mut Vec<Light>, e: &Effect, t: f32, hz: f32, spots
 }
 
 /// Appends the grenade effects visible at demo time `t`.
-pub fn append(sprites: &mut Vec<Sprite>, lights: &mut Vec<Light>, d: &Demo, t: f32) {
+pub fn append(sprites: &mut Vec<Sprite>, lights: &mut Vec<Light>, d: &Demo, t: f32, marks: &[Scorch]) {
     let tick = t as i32;
     let mut o = Out { sprites };
     signals::decoys(&mut o, d, t);
     let mut spots = vec![];
     let fire_time = t - BURST_DELAY * d.hz;
+    scorch::append(&mut o, marks, fire_time, d.hz);
     for e in d.effects.iter().filter(|e| {
-        !e.smoke && fire_time >= e.start as f32 && fire_time < e.end as f32 + 20. * d.hz
+        !e.smoke && fire_time >= e.start as f32 && fire_time < e.end as f32 + FIRE_TAIL * d.hz
     }) {
-        let age = (fire_time - e.start as f32) / d.hz;
-        let left = (e.end as f32 - fire_time) / d.hz;
-        // The scorch marks outlive the fire.
-        // Under live flames the ground is lit by them; the char shows once the fire dies.
-        let lit = 0.78 - 0.48 * fire_fade(left, e.incendiary);
-        let scorch = lit * (age / 1.5).min(1.) * (1. + left / 20.).clamp(0., 1.);
-        if e.flames.is_empty() {
-            o.axis(14, Vec3::from(e.pos) + Vec3::Z * 1.2, Vec3::Z, 95., age, 7., scorch);
-        }
-        for (i, &(at, p)) in e.flames.iter().enumerate().take_while(|f| f.1.0 as f32 <= fire_time) {
-            let a = (fire_time - at as f32) / d.hz;
-            o.axis(14, Vec3::from(p) + Vec3::Z * 1.2, Vec3::Z, 52., a, 7. + i as f32, scorch.min(lit * (a / 1.5).min(1.)));
-        }
-        if left > -FIRE_TAIL {
-            fire(&mut o, lights, e, fire_time, d.hz, &mut spots);
-        }
+        fire(&mut o, lights, e, fire_time, d.hz, &mut spots);
     }
-    let first = d.detonations.partition_point(|b| (b.0 as f32) < t - d.hz * 30.);
+    let first = d.detonations.partition_point(|b| (b.0 as f32) < t - d.hz * 2.);
     for &(at, pos, kind) in d.detonations[first..].iter().take_while(|b| b.0 <= tick) {
         let a = (t - at as f32) / d.hz;
         match kind {
@@ -335,7 +321,7 @@ mod tests {
     }
 
     #[test]
-    fn he_light_fades_and_scorch_stays() {
+    fn he_light_and_particles_expire() {
         let mut s = vec![];
         let mut l = vec![];
         he(&mut Out { sprites: &mut s }, &mut l, Vec3::ZERO, 0.05, 1.);
@@ -344,7 +330,6 @@ mod tests {
         let (mut s, mut l) = (vec![], vec![]);
         he(&mut Out { sprites: &mut s }, &mut l, Vec3::ZERO, 5., 1.);
         assert!(l.is_empty());
-        assert_eq!(s.len(), 1);
-        assert_eq!(s[0].kind, 14);
+        assert!(s.is_empty());
     }
 }
