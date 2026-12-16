@@ -63,24 +63,25 @@ fn flood(pos: Vec3, map: &Surfaces) -> Vec<u8> {
         barrier(&mut links, tri.map(|p| (p - origin) / STEP));
     });
     let mut cost = vec![255; N];
-    let mut queue = vec![(SOURCE, 0)];
+    let mut queue = vec![(SOURCE, 0, 0)];
     cost[index(SOURCE)] = 0;
     let mut head = 0;
     while head < queue.len() {
-        let (p, steps) = queue[head];
+        let (p, steps, flat) = queue[head];
         head += 1;
         let i = index(p);
         let d = (p - SOURCE).as_vec3() * STEP;
-        // A broad ground layer with a rounded crown. Penalize detours around
-        // obstacles, without imposing a Manhattan diamond in open space.
+        // A broad ground layer with a rounded crown. Penalize horizontal
+        // detours around walls and corners, not steps over sloped ground,
+        // without imposing a Manhattan diamond in open space.
         let z = if d.z > 32. {
             (d.z - 32.) * 1.83
         } else {
             (-d.z).max(0.) * 1.45
         };
         let straight = d.truncate().length();
-        let detour = (steps as f32 * STEP - d.abs().element_sum()).max(0.);
-        let range = (straight.powi(2) + z * z).sqrt() + detour * 0.68;
+        let detour = (flat as f32 * STEP - d.x.abs() - d.y.abs()).max(0.);
+        let range = (straight.powi(2) + z * z).sqrt() + detour * 1.5;
         cost[i] = range.min(254.) as u8;
         if steps >= 27 {
             continue;
@@ -95,7 +96,7 @@ fn flood(pos: Vec3, map: &Surfaces) -> Vec<u8> {
                 let j = index(q);
                 if cost[j] == 255 && links[i.min(j)] & (1 << axis) == 0 {
                     cost[j] = 254;
-                    queue.push((q, steps + 1));
+                    queue.push((q, steps + 1, flat + (axis < 2) as i32));
                 }
             }
         }
@@ -208,11 +209,11 @@ pub struct Volume {
 }
 
 fn spread(age: f32) -> f32 {
-    // At 64 Hz the first wisp appears around +33 ticks, reaches most of
-    // its width at +64, then slowly spills across the ground.
-    let t = (age - 0.51).max(0.);
+    // Measured on CS2 frames at 64 Hz: nothing until +38 ticks, a radius of
+    // ~50 units at +44, ~170 at +64, ~185 after 1.3 s, ~205 after 3.5 s.
+    let t = (age - 0.6).max(0.);
     let x = (t / 0.55).min(1.);
-    184. * (1. - (1. - x).powi(2)) + 38. * (1. - (-t * 0.64).exp())
+    160. * (1. - (1. - x).powi(2)) + 28. * (1. - (-t * 0.6).exp())
 }
 
 pub fn frame(d: &Demo, clouds: &[Cloud], t: f32) -> Vec<Volume> {
@@ -222,7 +223,7 @@ pub fn frame(d: &Demo, clouds: &[Cloud], t: f32) -> Vec<Volume> {
             let e = &d.effects[cloud.effect];
             let age = (t - e.start as f32) / d.hz;
             let left = (e.end as f32 - t) / d.hz;
-            if age <= 0.51 || left <= 0. {
+            if age <= 0.6 || left <= 0.85 {
                 return None;
             }
             let center = Vec3::from(e.pos) + OFFSET;
@@ -275,7 +276,9 @@ pub fn frame(d: &Demo, clouds: &[Cloud], t: f32) -> Vec<Volume> {
                 field: cloud.field.clone(),
                 age,
                 spread: spread(age),
-                fade: (left / 1.6).min(1.),
+                // CS2 thins the cloud out over the last ~1.6 s and it is gone about
+                // 0.9 s before the demo expires it.
+                fade: ((left - 0.85) / 0.8).min(1.),
                 seed: (e.start % 97) as f32 * 0.127,
                 ct: cloud.ct,
                 holes,
@@ -392,9 +395,9 @@ mod tests {
     }
     #[test]
     fn initial_pop_and_slow_spread() {
-        assert_eq!(spread(0.5), 0.);
-        assert!(spread(1.1) > 180.);
+        assert_eq!(spread(0.6), 0.);
+        assert!(spread(1.1) > 150.);
         assert!(spread(4.) > spread(1.1));
-        assert!(spread(19.) < 240.);
+        assert!(spread(19.) < 200.);
     }
 }

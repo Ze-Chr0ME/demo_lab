@@ -73,7 +73,8 @@ void main(){
         float edge=spread-range;
         // Nothing is visible more than 40 units outside the wavefront. The
         // range field grows at most ~2 per unit, so skip half the margin.
-        if(edge < -40.) { t+=max(stepLen,(-edge-40.)*.5); continue; }
+        // 254 means beyond the flood fill, not a distance.
+        if(edge < -40. || range > 250.) { t+=max(stepLen,(min(-edge,96.)-40.)*.5); continue; }
         // Two moving bands from the game's Worley-Perlin volume. Its channels
         // contain different spatial frequencies and have different means.
         vec3 uv=(p+vec3(0,0,48.))/(512.*max(.45,growth));
