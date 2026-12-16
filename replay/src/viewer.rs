@@ -828,6 +828,11 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                 }
                 self.trails(paint, rect, vp);
                 self.tags(ui, rect, vp, &poses);
+                // CS2 marks hits with a red glow on the attacker's side only (no full frame),
+                // also during the death cam.
+                if self.free.is_none() {
+                    self.damage_indicator(paint, rect, &p);
+                }
                 let m = rect.center();
                 if self.free.is_none() && dead.is_none() {
                     let alpha = self
@@ -848,7 +853,6 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                     if alpha > 0 {
                         paint.rect_filled(rect, 0., Color::from_white_alpha(alpha));
                     }
-                    // CS2 draws no red screen edges for a spectated player taking damage.
                     if p.scoped {
                         let radius = rect.height() * 0.49;
                         let mut mask = egui::Mesh::default();

@@ -118,3 +118,50 @@ impl Viewer {
         }
     }
 }
+
+impl Viewer {
+    /// CS2's damage direction indicator: a soft red glow on the screen edge facing the
+    /// attacker, fading over 0.4 s (reference area5/death: peak (241, 64, 71) at the edge,
+    /// about 0.28 of the width deep and a third of the height tall, kept in the death cam).
+    pub(super) fn damage_indicator(&self, paint: &egui::Painter, rect: Rect, view: &Pose) {
+        let hz = self.d.hz;
+        let id = self.d.tracks[self.player].id;
+        let lo = self.d.hurts.partition_point(|h| (h.0 as f32) < self.t - 0.4 * hz);
+        for h in self.d.hurts[lo..].iter().take_while(|h| h.0 as f32 <= self.t).filter(|h| h.1 == id && h.2 != id) {
+            let Some(attacker) = self.d.tracks.iter().find(|t| t.id == h.2).and_then(|t| t.at(h.0 as f32)) else { continue };
+            let age = (self.t - h.0 as f32) / hz;
+            let strength = (1. - age / 0.4).clamp(0., 1.).powf(1.5) * (h.3 as f32 / 25.).clamp(0.5, 1.);
+            let to = attacker.pos() - view.pos();
+            let rel = to.y.atan2(to.x) - view.yaw.to_radians();
+            // Screen direction: ahead is up, to the left is left.
+            let dir = vec2(-rel.sin(), -rel.cos());
+            let half = rect.size() * 0.5;
+            let k = (half.x / dir.x.abs().max(1e-4)).min(half.y / dir.y.abs().max(1e-4));
+            let center = rect.center() + dir * k;
+            let (rx, ry) = if dir.x.abs() * half.y >= dir.y.abs() * half.x {
+                (rect.width() * 0.28, rect.height() * 0.33)
+            } else {
+                (rect.width() * 0.16, rect.height() * 0.4)
+            };
+            let core = Color::from_rgba_unmultiplied(255, 40, 50, (205. * strength) as u8);
+            let mut mesh = egui::Mesh::default();
+            // Two rings approximate the measured falloff (still strong halfway out).
+            let rings = [(0., core), (0.55, core.gamma_multiply(0.7)), (1., Color::TRANSPARENT)];
+            let n = 48;
+            for (r, c) in rings {
+                for i in 0..n {
+                    let a = std::f32::consts::TAU * i as f32 / n as f32;
+                    mesh.colored_vertex(center + vec2(a.cos() * rx * r, a.sin() * ry * r), c);
+                }
+            }
+            for ring in 0..2u32 {
+                for i in 0..n {
+                    let (a, b) = (ring * n + i, ring * n + (i + 1) % n);
+                    mesh.add_triangle(a, b, a + n);
+                    mesh.add_triangle(b, b + n, a + n);
+                }
+            }
+            paint.add(mesh);
+        }
+    }
+}
