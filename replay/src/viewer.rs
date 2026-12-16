@@ -759,6 +759,7 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                         tint: [0; 4],
                         layer: -2000.,
                         detail: -1.,
+                        blend: [0; 4],
                     });
                 }
                 renderer.paint(

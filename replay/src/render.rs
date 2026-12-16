@@ -15,7 +15,10 @@ layout(location=2) in vec2 baked;
 layout(location=3) in vec4 tint;
 layout(location=4) in float layer;
 layout(location=5) in float normal_layer;
+layout(location=6) in vec4 blend;
 flat out float detail;
+flat out vec3 layers;
+out float paint;
 uniform mat4 vp;
 out vec3 texcoord;
 out vec2 light;
@@ -26,6 +29,8 @@ void main(){
     if(layer < -1900.) gl_Position=vec4(position,1.);
     local=position;
     detail=normal_layer;
+    layers=vec3(blend.xy-1.,blend.w/65535.);
+    paint=blend.z/65535.;
     texcoord=vec3(uv,layer);
     light=baked;
     color=tint;
@@ -71,6 +76,8 @@ in vec2 light;
 in vec4 color;
 in vec3 local;
 flat in float detail;
+flat in vec3 layers;
+in float paint;
 uniform vec3 sun;
 // GRADE
 uniform sampler2DArray tiles;
@@ -126,6 +133,13 @@ void main(){
         bool cutout=texcoord.z<0.;
         vec4 surface=texture(tiles,vec3(texcoord.xy,cutout?-1.-texcoord.z:texcoord.z));
         if(cutout && surface.a<0.44) discard;
+        if(layers.x>=0.){
+            // Two-layer blend: the modulation texture moves the painted
+            // threshold per texel, softness widens the transition.
+            float m=layers.y>=0. ? texture(tiles,vec3(texcoord.xy,layers.y)).r : 0.5;
+            float t=smoothstep(max(0.,m-layers.z),min(1.,m+layers.z),paint);
+            surface.rgb=mix(surface.rgb,texture(tiles,vec3(texcoord.xy,layers.x)).rgb,t);
+        }
         vec3 albedo=linearize(rgb*surface.rgb);
         vec3 a=dFdx(local),b=dFdy(local),n=normalize(cross(a,b));
         vec3 diffuse=vec3(color.a*color.a);
@@ -574,6 +588,8 @@ impl Renderer {
                         offset,
                     );
                 }
+                g.enable_vertex_attrib_array(6);
+                g.vertex_attrib_pointer_f32(6, 4, gl::UNSIGNED_SHORT, false, size_of::<Vertex>() as i32, 36);
                 Ok((vao, buf))
             };
             let (map, _) = array()?;

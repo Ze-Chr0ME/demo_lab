@@ -19,6 +19,9 @@ pub struct Vertex {
     pub tint: [u8; 4],
     pub layer: f32,
     pub detail: f32,
+    /// Vertex-painted second layer: layer + 1 (0 = none), blend modulation
+    /// layer + 1, paint weight and blend softness (both 0-65535).
+    pub blend: [u16; 4],
 }
 pub struct Batch {
     pub center: Vec3,
@@ -236,6 +239,8 @@ impl Archive {
                 let decode = match fmt {
                     PixelFormat::Bc1 => bc::decode_bc1,
                     PixelFormat::Bc3 => bc::decode_bc3,
+                    PixelFormat::Bc4 => bc::decode_bc4,
+                    PixelFormat::Bc5 => bc::decode_bc5,
                     PixelFormat::Bc7 => bc::decode_bc7,
                     _ => anyhow::bail!("Unsupported color format {fmt:?}"),
                 };
@@ -422,6 +427,10 @@ pub(crate) struct Surface {
     alpha: bool,
     step: &'static str,
     detail: f32,
+    /// Second layer, blend modulation layer (-1 = none) and softness.
+    layer2: f32,
+    modulation: f32,
+    softness: f32,
 }
 pub(crate) fn surface(archive: &Archive, path: &str, textures: &mut Vec<String>, map: bool) -> Result<Option<Surface>> {
     if path.starts_with("materials/tools/")
@@ -463,6 +472,17 @@ pub(crate) fn surface(archive: &Archive, path: &str, textures: &mut Vec<String>,
                 textures.len() - 1
             }) as f32
         });
+    let mut index = |key: &str| m.textures.iter()
+        .find(|(k, _)| k == key)
+        .filter(|_| map && m.int("F_LAYERS") > 0)
+        .map_or(-1., |(_, name)| {
+            textures.iter().position(|p| p == name).unwrap_or_else(|| {
+                textures.push(name.clone());
+                textures.len() - 1
+            }) as f32
+        });
+    let layer2 = index("g_tLayer2Color");
+    let modulation = if layer2 >= 0. { index("g_tBlendModulation") } else { -1. };
     let color = |k| Vec4::from_array(m.vector(k).unwrap_or([1.; 4])).truncate();
     let prop = array(&v,"m_stringAttributes").iter()
         .find(|a| a.get("m_name").and_then(Value::as_str)==Some("PhysicsSurfaceProperties"))
@@ -470,6 +490,9 @@ pub(crate) fn surface(archive: &Archive, path: &str, textures: &mut Vec<String>,
     Ok(Some(Surface {
         step: crate::surfaces::step_name(prop),
         detail,
+        layer2,
+        modulation,
+        softness: m.float("g_flBlendSoftness").unwrap_or(0.1).clamp(0., 1.),
         layer: layer as f32,
         tint: color("g_vColorTint") * color("g_vLayer1Tint"),
         alpha: m.int("F_ALPHA_TEST") != 0 || m.shader.contains("foliage"),
@@ -525,6 +548,10 @@ impl Geometry {
                         continue;
                     }
                     let lm = attrs.uvs.last().filter(|_| attrs.uvs.len() > 1);
+                    // Hammer's vertex paint (VertexPaintBlendParams): x blends towards layer 2.
+                    let paint = attrs.extra.iter().chain(&vb.extra)
+                        .find(|a| a.name == "_TEXCOORD_4" && a.values.len() == vb.positions.len())
+                        .filter(|_| s.layer2 >= 0.);
                     let tint =
                         p.tint * s.tint * Vec4::from_array(draw.tint.unwrap_or([1.; 4])).truncate();
                     remap.resize(vb.positions.len(), u32::MAX);
@@ -567,6 +594,12 @@ impl Geometry {
                                     light,
                                     tint: [r, g, b, (shade * 240.) as u8],
                                     layer: if s.alpha { -1. - s.layer } else { s.layer },
+                                    blend: paint.map_or([0; 4], |a| [
+                                        s.layer2 as u16 + 1,
+                                        (s.modulation + 1.) as u16,
+                                        (a.values[i][0].clamp(0., 1.) * 65535.) as u16,
+                                        (s.softness * 65535.) as u16,
+                                    ]),
                                 });
                             }
                             out[j] = remap[i];
