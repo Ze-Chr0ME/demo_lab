@@ -122,6 +122,7 @@ pub struct Effect {
     pub end: i32,
     pub pos: [f32; 3],
     pub smoke: bool,
+    pub incendiary: bool,
 }
 /// Grenade model ids (weapons/models/grenade/<id>/), indexed by flight kind.
 pub const GRENADES: [&str; 6] = ["smokegrenade", "flashbang", "hegrenade", "molotov", "incendiary", "decoy"];
@@ -273,7 +274,7 @@ impl Demo {
             use std::hash::{DefaultHasher, Hash, Hasher};
             let mut h = DefaultHasher::new();
             (path.canonicalize().ok(), meta.len(), meta.modified().ok()).hash(&mut h);
-            d.cache_dir().join(format!("v12-{:016x}.bin", h.finish()))
+            d.cache_dir().join(format!("v13-{:016x}.bin", h.finish()))
         });
         if let Some(file) = &cache
             && let Ok(raw) = fs::read(file)
@@ -381,6 +382,20 @@ impl Demo {
             vec![]
         });
         let projectiles = parser.projectiles()?;
+        // Both fire grenades use CMolotovProjectile. The weapon_fire event
+        // distinguishes them even when a player picked up the other side's kit.
+        let throws: Vec<_> = events.shots.iter().filter_map(|s| {
+            let ct = match s.weapon.trim_start_matches("weapon_") {
+                "incgrenade" | "incendiary" => true,
+                "molotov" => false,
+                _ => return None,
+            };
+            Some((s.tick, s.steamid?, ct))
+        }).collect();
+        let fire_kind = |tick: i32, owner: Option<u64>| {
+            throws.iter().rev().find(|&&(at, id, _)| Some(id) == owner
+                && at <= tick + 2 && tick - at <= (hz * 4.) as i32).map(|t| t.2)
+        };
         let effects = projectiles
             .smokes
             .iter()
@@ -389,12 +404,15 @@ impl Demo {
                 end: s.end_tick,
                 pos: [s.x, s.y, s.z],
                 smoke: true,
+                incendiary: false,
             })
             .chain(projectiles.fires.iter().map(|s| Effect {
                 start: s.start_tick,
                 end: s.end_tick,
                 pos: [s.x, s.y, s.z],
                 smoke: false,
+                incendiary: fire_kind(s.start_tick, s.thrower_steamid)
+                    .unwrap_or_else(|| s.thrower_side.as_deref().is_some_and(|x| x.eq_ignore_ascii_case("ct"))),
             }))
             .collect();
         // Source reuses entity slots. Assign each trajectory its own ID so
@@ -406,7 +424,11 @@ impl Demo {
             .map(|s| {
                 let next = flight_ids.len() as i32;
                 let id = flight_ids.entry((s.entity_id, s.entity_serial, s.start_tick)).or_insert(next);
-                (s.tick, [s.x, s.y, s.z], grenade_kind(&s.grenade_type), *id)
+                let mut kind = grenade_kind(&s.grenade_type);
+                if matches!(kind, 3 | 4) && let Some(ct) = fire_kind(s.start_tick, s.thrower_steamid) {
+                    kind = if ct { 4 } else { 3 };
+                }
+                (s.tick, [s.x, s.y, s.z], kind, *id)
             })
             .collect();
         flights.sort_unstable_by_key(|s| s.0);

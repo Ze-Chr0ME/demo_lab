@@ -529,7 +529,7 @@ mod tests {
     use super::*;
     #[test]
     fn seeking_into_fire_resumes_once_and_stops_at_end() {
-        let e = Effect { start: 64, end: 384, pos: [0.; 3], smoke: false };
+        let e = Effect { start: 64, end: 384, pos: [0.; 3], incendiary: false, smoke: false };
         assert_eq!(fire_window(&e, Some(63.), 64., 64.), Some(LoopWindow { age: 0., left: 5. }));
         assert_eq!(fire_window(&e, Some(64.), 65., 64.), None);
         assert_eq!(fire_window(&e, None, 384., 64.), None);
