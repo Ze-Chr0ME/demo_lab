@@ -141,6 +141,7 @@ These environment variables are for development:
 | `DUST_SHOT_CAM=x,y,z,pitch,yaw` | With `DUST_SHOTS`: a fixed free camera (eye position) instead of True view |
 | `DUST_SHOT_CAMS=name=tick:x,y,z,pitch,yaw;...` | With `DUST_SHOTS`: named shots, each with its own camera, saved as `shot_<name>.png` |
 | `DUST_SHOT_CINEMA=1` | With `DUST_SHOTS`: hide the viewer's own bars (like CS2 with `demo_ui_mode 0`) |
+| `DUST_FPS_CAP=<fps>` | Frame-rate cap (0 = off). Benchmark and screenshot runs default to 60; benchmark times count only work, not the cap's sleep |
 | `DUST_CAPTURE=<dir>` | Benchmark: dump 3D frames as raw RGBA |
 | `DUST_CAPTURE_UI=<dir>` | Benchmark: dump whole-window screenshots, HUD included |
 | `DUST_BENCH_CHASE=1\|top\|victim\|hit\|nade\|fire` | Benchmark behind the killer, overhead, at a body, in slow motion on hit, following grenades or looking at fire |
