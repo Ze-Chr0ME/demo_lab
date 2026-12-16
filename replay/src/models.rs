@@ -158,7 +158,8 @@ pub struct Assets {pub buffers:Buffers,pub library:Library}
 pub struct Library {
     world:Skeleton,view:Skeleton,agents:[Agent;2],custom:HashMap<u16,std::sync::Arc<Agent>>,gloves:HashMap<u16,Mesh>,movement:Vec<Locomotion>,items:HashMap<String,Item>,
     /// CS2's shared world-model death clips; bodies hold the last frame until round end.
-    deaths:Vec<Clip>,
+    /// Each with the model-space yaw (radians) its head ends up at: the way the body falls.
+    deaths:Vec<(Clip,f32)>,
 }
 
 fn variant(key:&str)->&str{
@@ -364,6 +365,10 @@ impl Assets{
         let deaths=["chest_a","chest_b","gut_a","gut_b","rknee_a","rknee_b","rshoulder"].iter().filter_map(|n|{
             let path=format!("animation/anims/world/shared/death_{n}.vnmclip");
             a.kv(&path).and_then(|v|Clip::parse(&v,world.rig.names.len())).map_err(|e|eprintln!("Skipping {path}: {e:#}")).ok()
+        }).map(|c|{
+            let head=world.rig.find("head_0").unwrap_or(0);
+            let end=world.rig.global(&c.pose(0.999))[head].w_axis;
+            (c,end.y.atan2(end.x))
         }).collect::<Vec<_>>();
         eprintln!("{} death clips",deaths.len());
         Ok(Assets{buffers,library:Library{world,view,agents,custom,gloves,movement,items,deaths}})
@@ -404,7 +409,7 @@ impl Library{
         cues.sort_by_key(|cue| cue.tick);
     }
     /// `observed`: the spectated player, who gets no X-ray glow even in a free camera (as in CS2).
-    pub fn draws(&self,d:&Demo,t:f32,poses:&[Option<Pose>],pov:Option<usize>,observed:Option<usize>,eye:Vec3)->Vec<Draw>{
+    pub fn draws(&self,d:&Demo,t:f32,poses:&[Option<Pose>],corpses:&[Corpse],pov:Option<usize>,observed:Option<usize>,eye:Vec3)->Vec<Draw>{
         let mut draws=Vec::with_capacity(2*poses.len());
         let tick=t as i32;
         let recent=d.shots.partition_point(|s|s.0<=tick);
@@ -472,7 +477,7 @@ impl Library{
                 for d in &mut draws[n-1-item.is_some() as usize..]{d.glow=Some(glow);}
             }
         }
-        self.bodies(d,t,poses,&mut draws);
+        self.bodies(d,t,poses,corpses,&mut draws);
         // Grenades in flight, interpolated between this tick's and the next tick's samples.
         let now=d.flights.partition_point(|p|p.0<t as i32);
         let here=&d.flights[now..now+d.flights[now..].partition_point(|p|p.0<=t as i32)];
@@ -497,25 +502,85 @@ impl Library{
         }
         draws
     }
-    fn bodies(&self,d:&Demo,t:f32,poses:&[Option<Pose>],draws:&mut Vec<Draw>){
-        if self.deaths.is_empty(){return}
-        let tick=t as i32;
+    /// Index range in `Demo::kills` of this round's kills up to `t`.
+    fn round_kills(d:&Demo,t:f32)->(usize,usize){
         let start=d.rounds[d.round_at(t)].start;
         let first=d.kills.partition_point(|k|k.tick<start);
-        let last=d.kills.partition_point(|k|k.tick<=tick);
-        for k in &d.kills[first..last.max(first)]{
+        let last=d.kills.partition_point(|k|k.tick<=t as i32);
+        (first,last.max(first))
+    }
+    /// Where each kill's corpse falls (indexed like `Demo::kills`). CS2's ragdoll is knocked away
+    /// from the shot: the clip turns so its head ends pointing away from the killer. Its root
+    /// motion can carry the body metres away, so the corpse slides back out of any wall the
+    /// final pose would reach into (traced against the map, as CS2's physics would stop it).
+    pub fn corpses(&self,d:&Demo,map:&crate::surfaces::Surfaces)->Vec<Corpse>{
+        const BONES:[&str;7]=["head_0","pelvis","spine_2","hand_L","hand_R","ankle_L","ankle_R"];
+        const RADIUS:f32=7.;
+        const REACH:f32=36.;
+        let bones:Vec<usize>=BONES.iter().filter_map(|b|self.world.rig.find(b)).collect();
+        d.kills.iter().map(|k|{
+            let Some(p)=d.tracks.iter().find(|q|q.id==k.victim).and_then(|q|q.at(k.tick as f32-1.)) else{return Corpse::default()};
+            let Some((clip,fall))=self.death(k) else{return Corpse::default()};
+            let away=d.tracks.iter().find(|q|q.id==k.killer).and_then(|q|q.at(k.tick as f32))
+                .map(|q|(p.pos()-q.pos()).truncate()).filter(|v|v.length()>1.);
+            let yaw=away.map_or(p.yaw.to_radians(),|v|v.y.atan2(v.x)-fall);
+            let end=self.world.rig.global(&clip.pose(0.999));
+            let turn=Quat::from_rotation_z(yaw);
+            // A ragdoll falls about its feet: some clips slide the pelvis up to 63 units away
+            // (CS2's lies about 36 from where the player stood, area5/death 13760).
+            let pelvis=(turn*end[self.world.rig.find("pelvis").unwrap_or(0)].w_axis.truncate()).truncate();
+            let mut shift=(-pelvis*(1.-REACH/pelvis.length().max(REACH))).extend(0.);
+            for _ in 0..3{
+                let mut worst=Vec3::ZERO;
+                for &b in &bones{
+                    let bone=turn*end[b].w_axis.truncate()+shift;
+                    let from=p.pos()+Vec3::Z*bone.z.clamp(8.,40.);
+                    let flat=bone.truncate();
+                    let (dir,len)=(flat.normalize_or_zero().extend(0.),flat.length());
+                    if len<1.{continue}
+                    let wall=map.cast(from,dir,len+RADIUS).map_or(f32::INFINITY,|h|h.pos.distance(from));
+                    let push=dir*(wall-len-RADIUS).min(0.);
+                    if push.length_squared()>worst.length_squared(){worst=push}
+                }
+                if worst==Vec3::ZERO{break}
+                shift+=worst;
+            }
+            Corpse{yaw,shift}
+        }).collect()
+    }
+    fn death(&self,k:&crate::demo::Kill)->Option<&(Clip,f32)>{
+        self.deaths.get((k.victim as usize ^ k.tick as usize)%self.deaths.len().max(1))
+    }
+    /// A corpse falling (then lying) where `k`'s victim died: root transform, bone globals, side.
+    fn corpse(&self,d:&Demo,t:f32,k:&crate::demo::Kill,c:Corpse)->Option<(Mat4,Vec<Mat4>,bool)>{
+        let p=d.tracks.iter().find(|q|q.id==k.victim)?.at(k.tick as f32-1.)?;
+        let (clip,_)=self.death(k)?;
+        let phase=((t-k.tick as f32)/d.hz/clip.duration.max(0.01)).clamp(0.,0.999);
+        let globals=self.world.rig.global(&clip.pose(phase));
+        let base=Mat4::from_rotation_translation(Quat::from_rotation_z(c.yaw),p.pos()+c.shift);
+        Some((base,globals,p.ct))
+    }
+    /// Pelvis of track `i`'s corpse this round, CS2's death cam pivot (its ragdoll origin).
+    pub fn corpse_origin(&self,d:&Demo,t:f32,i:usize,corpses:&[Corpse])->Option<Vec3>{
+        let (first,last)=Self::round_kills(d,t);
+        let n=(first..last).rev().find(|&n|d.kills[n].victim==d.tracks[i].id)?;
+        let (base,globals,_)=self.corpse(d,t,&d.kills[n],*corpses.get(n)?)?;
+        let pelvis=self.world.rig.find("pelvis").unwrap_or(0);
+        Some(base.transform_point3(globals.get(pelvis)?.w_axis.truncate()))
+    }
+    fn bodies(&self,d:&Demo,t:f32,poses:&[Option<Pose>],corpses:&[Corpse],draws:&mut Vec<Draw>){
+        let (first,last)=Self::round_kills(d,t);
+        for (k,c) in d.kills[first..last].iter().zip(&corpses[first.min(corpses.len())..]){
             let Some(i)=d.tracks.iter().position(|p|p.id==k.victim) else{continue};
             if poses[i].is_some_and(|p|p.hp>0){continue}
-            let Some(p)=d.tracks[i].at(k.tick as f32-1.) else{continue};
-            let clip=&self.deaths[(k.victim as usize ^ k.tick as usize)%self.deaths.len()];
-            let phase=((t-k.tick as f32)/d.hz/clip.duration.max(0.01)).clamp(0.,0.999);
-            let pose=clip.pose(phase);
-            let globals=self.world.rig.global(&pose);
-            let base=Mat4::from_rotation_translation(Quat::from_rotation_z(p.yaw.to_radians()),p.pos());
-            draws.push(self.agent(d,t,k.victim,p.ct).body.draw(base,&globals,false));
+            let Some((base,globals,ct))=self.corpse(d,t,k,*c) else{continue};
+            draws.push(self.agent(d,t,k.victim,ct).body.draw(base,&globals,false));
         }
     }
 }
+/// A kill's corpse placement, from `Library::corpses`.
+#[derive(Clone,Copy,Default)]
+pub struct Corpse{yaw:f32,shift:Vec3}
 fn apply(base:&mut [crate::anim::Joint],layer:&[crate::anim::Joint],additive:bool,weight:f32){
     for (a,b) in base.iter_mut().zip(layer){
         let mut target=*b;

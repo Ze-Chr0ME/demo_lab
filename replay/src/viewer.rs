@@ -57,6 +57,7 @@ pub struct Viewer {
     textures: hud::Textures,
     scores: stats::History,
     impacts: Vec<crate::impacts::Impact>,
+    corpses: Vec<crate::models::Corpse>,
     shots: Option<Shots>,
     /// Per flight: thrower side (CT) and first tick.
     trail_sides: std::collections::HashMap<i32, (bool, i32)>,
@@ -139,6 +140,7 @@ impl Viewer {
         Self {
             trail_sides: overlay::trail_sides(&d),
             impacts: vec![],
+            corpses: vec![],
             hud_ready: false,
             textures: hud::Textures::default(),
             scores: stats::History::new(&d),
@@ -169,6 +171,7 @@ impl Viewer {
     }
     pub fn prepare_scene(&mut self, renderer: &Renderer) {
         self.impacts = crate::impacts::collect(&self.d,&renderer.surfaces);
+        self.corpses = renderer.models.corpses(&self.d, &renderer.surfaces);
         self.cues = crate::sound::cues(&self.d, &renderer.surfaces);
         renderer.models.animation_cues(&self.d, &mut self.cues);
     }
@@ -292,11 +295,18 @@ impl Viewer {
             }
         }
     }
-    /// CS2 death cam: after the spectated player dies the camera stays at their last eye
-    /// position and angles, without the viewmodel, and the body falls in front of it.
+    /// CS2 death cam (CalcDeathCamView): after the spectated player dies the camera orbits their
+    /// corpse without the viewmodel. Pivot: the ragdoll origin (pelvis) 14 units up; it backs away
+    /// along the dead pawn's recorded view angles, growing 48 units/s up to 96, and a hull trace
+    /// against the map stops it in front of walls. CS:GO started at 16 units; CS2 already shows
+    /// the falling back from about 48 (area5/death 13690: torso 300 px tall).
     /// Returns that pose and the seconds since death, within the current round.
-    fn death_cam(&self) -> Option<(Pose, f32)> {
-        const DEATH_CAM_BACK: f32 = 50.;
+    fn death_cam(&self, renderer: &Renderer) -> Option<(Pose, f32)> {
+        const DEAD_VIEW_HEIGHT: f32 = 14.;
+        const CHASE_MIN: f32 = 48.;
+        const CHASE_MAX: f32 = 96.;
+        const CHASE_SPEED: f32 = 48.;
+        const WALL_OFFSET: f32 = 6.;
         let track = &self.d.tracks[self.player];
         if track.at(self.t).is_some_and(|p| p.hp > 0) {
             return None;
@@ -306,22 +316,32 @@ impl Viewer {
         if last.tick < self.d.rounds[self.d.round_at(self.t)].start {
             return None;
         }
+        let age = (self.t - last.tick as f32) / self.d.hz;
         let mut p = *last;
-        // The demo keeps recording the dead pawn's view angles: CS2's death cam turns with
-        // their yaw (the pitch stays near level, below).
+        // The demo keeps recording the dead pawn's view angles: the death cam turns with them.
         if let Some(now) = track.at(self.t) {
             p.yaw = now.yaw;
+            p.pitch = now.pitch;
         }
         p.scoped = false;
         p.punch = None;
         p.fov = 90.;
-        // CS2 pulls the camera back behind the falling body at eye height, nearly level
-        // (area5/death 13690: the torso fills a third of the width, the far door sits just
-        // above the center).
-        let flat = glam::Vec2::from_angle(p.yaw.to_radians()) * DEATH_CAM_BACK;
-        p.xyz = [p.xyz[0] - flat.x, p.xyz[1] - flat.y, p.xyz[2]];
-        p.pitch = 5.;
-        Some((p, (self.t - last.tick as f32) / self.d.hz))
+        let origin = renderer.models.corpse_origin(&self.d, self.t, self.player, &self.corpses)
+            .unwrap_or(p.pos() + Vec3::Z * 8.) + Vec3::Z * DEAD_VIEW_HEIGHT;
+        let back = -p.forward();
+        let mut chase = (CHASE_MIN + CHASE_SPEED * age).min(CHASE_MAX);
+        // Hull trace (+-6 box): the box centre stops WALL_OFFSET short of a wall it meets head-on.
+        let side = back.cross(Vec3::Z).normalize_or(Vec3::X);
+        let up = side.cross(back);
+        for (a, b) in [(0., 0.), (1., 1.), (1., -1.), (-1., 1.), (-1., -1.)] {
+            let start = origin + (side * a + up * b) * WALL_OFFSET;
+            if let Some(hit) = renderer.surfaces.cast(start, back, chase + WALL_OFFSET) {
+                chase = chase.min((hit.pos.distance(start) - WALL_OFFSET).max(0.));
+            }
+        }
+        let eye = origin + back * chase;
+        p.xyz = (eye - Vec3::Z * p.eye).into();
+        Some((p, age))
     }
     /// POV damage intensity in [0, 1], decaying over `secs`.
     fn hurt(&self, secs: f32) -> f32 {
@@ -773,7 +793,7 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
             && self.free.is_none()
             && self.playing
             && poses[self.player].is_none_or(|p| p.hp == 0)
-            && self.death_cam().is_none_or(|(_, age)| age > DEATH_HOLD)
+            && self.death_cam(renderer).is_none_or(|(_, age)| age > DEATH_HOLD)
         {
             self.switch(1)
         }
@@ -787,7 +807,7 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                     p.yaw -= res.drag_delta().x * 0.2;
                     p.pitch = (p.pitch + res.drag_delta().y * 0.2).clamp(-89., 89.);
                 }
-                let dead = if self.free.is_none() { self.death_cam() } else { None };
+                let dead = if self.free.is_none() { self.death_cam(renderer) } else { None };
                 let Some(p) = self.free.or(dead.map(|d| d.0)).or(poses[self.player]) else {
                     ui.painter().text(
                         rect.center(),
@@ -808,7 +828,7 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                 let mut dynamic = Vec::with_capacity(3);
                 let smokes = actors::smokes(&self.d,self.t);
                 let smoked = smokes.iter().any(|m| m.contains(eye));
-                let draws=renderer.models.draws(&self.d,self.t,&poses,(self.free.is_none() && dead.is_none()).then_some(self.player),Some(self.player),eye);
+                let draws=renderer.models.draws(&self.d,self.t,&poses,&self.corpses,(self.free.is_none() && dead.is_none()).then_some(self.player),Some(self.player),eye);
                 // Fill only untouched depth pixels with a horizon gradient.
                 let slope = (vfov * 0.5).tan() * forward.truncate().length();
                 for [x, y] in [[-1., -1.], [3., -1.], [-1., 3.]] {
