@@ -203,6 +203,9 @@ uniform vec3 sun;
 uniform bool depth_only;
 uniform sampler2DShadow statics;
 uniform sampler2DShadow players;
+uniform sampler2DArray ambient_atlas;
+// World minimum, cells per unit, atlas origin and cell count.
+uniform vec3 volume[4];
 uniform mat4 static_light;
 uniform mat4 player_light;
 out vec4 finalColor;
@@ -215,6 +218,24 @@ float shade(sampler2DShadow map, mat4 light, vec3 p, float bias, float texel){
         sum+=texture(map,vec3(c.xy+vec2(x,y)*texel,c.z-bias));
     return sum/9.;
 }
+// BC6H array sampling filters XY. Interpolate the two adjacent Z slices
+// explicitly, staying inside the selected volume even at shared boundaries.
+vec3 face(vec3 p,float axis){
+    vec3 dims=vec3(textureSize(ambient_atlas,0));
+    vec3 uv=vec3(p.xy/dims.xy,floor(p.z)+axis*(dims.z/6.));
+    return mix(texture(ambient_atlas,uv).rgb,
+               texture(ambient_atlas,uv+vec3(0.,0.,1.)).rgb,fract(p.z));
+}
+vec3 ambient(vec3 normal){
+    if(volume[3].x==0.)
+        return mix(vec3(0.30,0.28,0.26),vec3(0.52,0.58,0.66),0.5+0.5*normal.z);
+    vec3 p=clamp((world-volume[0])*volume[1],vec3(0.5),volume[3]-0.5)+volume[2];
+    p.z-=0.5;
+    // The six slabs are +X, +Y, +Z, -X, -Y, -Z.
+    vec3 axis=vec3(0.,1.,2.)+3.*step(normal,vec3(0.));
+    vec3 weight=normal*normal;
+    return face(p,axis.x)*weight.x+face(p,axis.y)*weight.y+face(p,axis.z)*weight.z;
+}
 void main(){
     bool cutout=texcoord.z<0.;
     vec4 surface=texture(tiles,vec3(texcoord.xy,cutout?-1.-texcoord.z:texcoord.z));
@@ -223,9 +244,13 @@ void main(){
     vec3 nn=normalize(n);
     vec3 lift=world+nn*1.5;
     float lit=shade(statics,static_light,lift,0.0006,1./4096.)*shade(players,player_light,lift,0.0008,1./2048.);
-    float sky=0.5+0.5*nn.z;
-    vec3 light=mix(vec3(0.30,0.28,0.26),vec3(0.52,0.58,0.66),sky)+sunlight*max(dot(nn,sun),0.)*lit;
-    finalColor=vec4(atmosphere(linearize(surface.rgb)*light,world),1.);
+    vec3 bounce=ambient(nn);
+    vec3 light=bounce+sunlight*max(dot(nn,sun),0.)*lit;
+    vec3 eye=normalize(camera-world);
+    float rim=pow(1.-clamp(dot(nn,eye),0.,1.),5.);
+    float highlight=pow(max(0.,dot(nn,normalize(sun+eye))),42.);
+    vec3 reflection=bounce*(0.012+0.055*rim)+sunlight*lit*highlight*0.075;
+    finalColor=vec4(atmosphere(linearize(surface.rgb)*light+reflection,world),1.);
 }"#;
 
 fn link(g: &gl::Context, vert: &str, frag: &str) -> Result<gl::Program> {
@@ -494,6 +519,8 @@ struct Smoke {
 
 struct Skin {
     program: gl::Program,
+    probes: Option<(gl::Texture, Vec<crate::world::probes::Volume>)>,
+    volume: gl::UniformLocation,
     vp: gl::UniformLocation,
     model: gl::UniformLocation,
     depth_only: gl::UniformLocation,
@@ -719,6 +746,21 @@ impl Renderer {
                 let program = lit_program(SKIN_VERT, SKIN_FRAG)?;
                 g.use_program(Some(program));
                 g.uniform_1_i32(g.get_uniform_location(program, "tiles").as_ref(), 0);
+                g.uniform_1_i32(g.get_uniform_location(program, "ambient_atlas").as_ref(), 8);
+                let probes = if let Some(atlas) = world.probes {
+                    let [w, h, depth] = atlas.dims;
+                    let tex = g.create_texture().map_err(anyhow::Error::msg)?;
+                    g.active_texture(gl::TEXTURE8);
+                    let t = gl::TEXTURE_2D_ARRAY;
+                    g.bind_texture(t, Some(tex));
+                    g.compressed_tex_image_3d(t, 0, gl::COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT as i32,
+                        w, h, depth, 0, atlas.data.len() as i32, &atlas.data);
+                    g.tex_parameter_i32(t, gl::TEXTURE_MIN_FILTER, gl::LINEAR as i32);
+                    eprintln!("{} ambient light volumes", atlas.volumes.len());
+                    Some((tex, atlas.volumes))
+                } else {
+                    None
+                };
 
                 let vao = g.create_vertex_array().map_err(anyhow::Error::msg)?;
                 g.bind_vertex_array(Some(vao));
@@ -745,6 +787,8 @@ impl Renderer {
                 g.uniform_1_i32(g.get_uniform_location(program, "statics").as_ref(), 3);
                 g.uniform_1_i32(g.get_uniform_location(program, "players").as_ref(), 4);
                 Skin {
+                    probes,
+                    volume: g.get_uniform_location(program, "volume[0]").unwrap(),
                     vp: g.get_uniform_location(program, "vp").unwrap(),
                     model: g.get_uniform_location(program, "model").unwrap(),
                     depth_only: g.get_uniform_location(program, "depth_only").unwrap(),
@@ -1162,6 +1206,10 @@ impl Renderer {
             );
             g.draw_arrays(gl::TRIANGLES, 0, v.dynamic.len() as i32);
             if !v.draws.is_empty() || !v.sprites.is_empty() || !v.smokes.is_empty() {
+                if let Some((tex, _)) = &self.skin.probes {
+                    g.active_texture(gl::TEXTURE8);
+                    g.bind_texture(gl::TEXTURE_2D_ARRAY, Some(*tex));
+                }
                 g.use_program(Some(self.skin.program));
                 g.bind_vertex_array(Some(self.skin.vao));
                 g.enable(gl::CULL_FACE);
@@ -1179,6 +1227,14 @@ impl Renderer {
                     g.uniform_matrix_4_f32_slice(Some(&self.skin.vp), false, &vp.to_cols_array());
                     g.uniform_matrix_4_f32_slice(Some(&self.skin.model), false, &model.to_cols_array());
                     for d in v.draws.iter().filter(|d| d.view == pass && (pass || d.visible(&frustum))) {
+                        if let Some((_, volumes)) = &self.skin.probes {
+                            let point = if pass { v.eye } else { d.center };
+                            let params = volumes.iter().find(|p| p.contains(point)).map_or(
+                                [Vec3::ZERO; 4],
+                                |p| [p.low, p.size / (p.high - p.low), p.offset, p.size],
+                            );
+                            g.uniform_3_f32_slice(Some(&self.skin.volume), params.map(|v| v.to_array()).as_flattened());
+                        }
                         g.uniform_matrix_4_f32_slice(Some(&self.skin.bones), false, bytemuck::cast_slice(&d.matrices));
                         g.draw_elements(gl::TRIANGLES, d.count, gl::UNSIGNED_INT, d.first * 4);
                     }

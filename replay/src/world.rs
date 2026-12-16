@@ -1,4 +1,5 @@
 mod cache;
+pub(crate) mod probes;
 use anyhow::{Context, Result, ensure};
 use glam::{Mat4, Vec3, Vec4};
 use heatel::{
@@ -36,6 +37,7 @@ pub struct World {
     pub indices: Vec<u32>,
     pub batches: Vec<Batch>,
     pub lighting: Lighting,
+    pub probes: Option<probes::Atlas>,
     pub colors: Vec<Vec<u8>>,
     pub indirect: Lightmap,
     pub sun: Lightmap,
@@ -262,7 +264,7 @@ impl Archive {
         Ok(out)
     }
 }
-/// Level 0 of a vtex (2D or cube): width, height, VTEX format id, faces, bytes. Reads the
+/// Level 0 of a vtex: width, height, VTEX format id, faces or depth, bytes. Reads the
 /// compressed-mip table that heatel refuses (its size field covers only the table header).
 pub fn level0(bytes: &[u8]) -> Result<(usize, usize, u8, usize, Vec<u8>)> {
     let res = Resource::parse(bytes)?;
@@ -270,7 +272,10 @@ pub fn level0(bytes: &[u8]) -> Result<(usize, usize, u8, usize, Vec<u8>)> {
     let u16_at = |i: usize| u16::from_le_bytes([data[i], data[i + 1]]);
     let u32_at = |i: usize| u32::from_le_bytes(data[i..i + 4].try_into().unwrap());
     ensure!(u16_at(0) == 1, "Unknown texture version");
-    let faces = if u16_at(2) & 0x10 != 0 { 6 } else { 1 };
+    let volume = u16_at(2) & 0x20 != 0;
+    let faces = if volume {
+        u16_at(24) as usize
+    } else if u16_at(2) & 0x10 != 0 { 6 } else { 1 };
     let (w, h) = (u16_at(20) as usize, u16_at(22) as usize);
     let (format, mips) = (data[26], data[27] as usize);
     let block = match format {
@@ -281,7 +286,8 @@ pub fn level0(bytes: &[u8]) -> Result<(usize, usize, u8, usize, Vec<u8>)> {
     };
     let level_size = |l: usize| {
         let (lw, lh) = ((w >> l).max(1), (h >> l).max(1));
-        faces * if block == 0 { lw * lh * 4 } else { lw.div_ceil(4) * lh.div_ceil(4) * block }
+        let slices = if volume { (faces >> l).max(1) } else { faces };
+        slices * if block == 0 { lw * lh * 4 } else { lw.div_ceil(4) * lh.div_ceil(4) * block }
     };
     ensure!(mips >= 1, "No texture levels");
     let (list, count) = (32 + u32_at(32) as usize, u32_at(36) as usize);
@@ -719,7 +725,12 @@ impl World {
         let cache::Mesh { vertices, indices, batches, details, .. } = mesh;
         let indirect = a.light("irradiance", PixelFormat::Bc6h)?;
         let sun = a.light("direct_light_shadows", PixelFormat::Bc7)?;
-        let mut lighting = Lighting::read(&a, data("vents_c").ok().as_ref());
+        let entities = data("vents_c").ok();
+        let mut lighting = Lighting::read(&a, entities.as_ref());
+        let probes = entities.as_ref().and_then(|root| {
+            probes::Atlas::read(&a, root)
+                .map_err(|e| eprintln!("Using fallback model lighting: {e:#}")).ok()
+        });
         let sky = a
             .kv("materials/skybox/sky_de_dust2.vmat")
             .ok()
@@ -764,6 +775,7 @@ impl World {
             batches,
             colors,
             lighting,
+            probes,
             indirect,
             sun,
             sky,

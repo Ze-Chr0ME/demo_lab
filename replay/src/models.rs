@@ -19,7 +19,7 @@ struct Binding{
 struct Mesh {first:i32,count:i32,bones:Vec<Binding>}
 pub struct Draw {
     pub first:i32,pub count:i32,pub matrices:Vec<[f32;16]>,pub view:bool,
-    center: Vec3,
+    pub(crate) center: Vec3,
     radius: f32,
 }
 impl Draw {
