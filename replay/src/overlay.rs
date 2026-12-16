@@ -77,47 +77,97 @@ impl Viewer {
         }
     }
 
-    /// Name tags as CS2 draws them for spectators: weapon icon, name, health and a small
-    /// arrow above the head, constant size at any distance, visible through walls.
-    pub(super) fn tags(&self, ui: &egui::Ui, rect: Rect, vp: Mat4, poses: &[Option<Pose>]) {
-        let s = rect.height() / 900.;
+    /// Name tags as CS2 draws them for spectators: weapon icon (and the bomb), name, health
+    /// and a small arrow above the head, visible through walls. Name and arrow take the
+    /// player's competitive colour, health the team colour. Constant size beyond TAG_NEAR,
+    /// larger when closer (he_molly: arrow 5.5 px wide at 950-2300 units, 9.7 px at 342).
+    pub(super) fn tags(&self, ui: &egui::Ui, rect: Rect, vp: Mat4, eye: Vec3, poses: &[Option<Pose>]) {
         let paint = ui.painter_at(rect);
         let first = self.free.is_none().then_some(self.player);
+        let round = &self.d.rounds[self.d.round_at(self.t)];
+        let base = rect.height() / 900.;
         for (i, p) in poses.iter().enumerate() {
             let Some(p) = p.filter(|p| p.hp > 0) else { continue };
             if Some(i) == first {
                 continue;
             }
-            let Some(tip) = project(vp, rect, p.eyes() + Vec3::Z * 11.) else { continue };
+            let Some(tip) = project(vp, rect, p.eyes() + Vec3::Z * 8.5) else { continue };
             if !rect.expand(40.).contains(tip) {
                 continue;
             }
-            let (name, health) = if p.ct {
-                (Color::from_rgb(140, 196, 240), Color::from_rgb(160, 205, 245))
-            } else {
-                (Color::from_rgb(234, 150, 62), Color::from_rgb(236, 190, 92))
-            };
-            let arrow = tip - vec2(0., 6. * s);
+            let s = base * (TAG_NEAR / eye.distance(p.eyes()).max(1.)).clamp(1., 2.);
+            let track = &self.d.tracks[i];
+            let team = if p.ct { TAG_CT } else { TAG_T };
+            let name = round.colors.get(&track.id).and_then(|&c| PLAYER_COLORS.get(c as usize)).copied().unwrap_or(team);
             paint.add(egui::Shape::convex_polygon(
-                vec![arrow + vec2(-3.5 * s, -4.5 * s), arrow + vec2(3.5 * s, -4.5 * s), arrow],
+                vec![tip + vec2(-2.75 * s, -4.5 * s), tip + vec2(2.75 * s, -4.5 * s), tip],
                 name,
-                Stroke::new(1_f32, Color::from_black_alpha(120)),
+                Stroke::NONE,
             ));
             let text = |at: Pos2, s2: String, size: f32, color: Color| {
-                paint.text(at + vec2(1., 1.), Align2::CENTER_BOTTOM, &s2, hud::font(size), Color::from_black_alpha(170));
-                paint.text(at, Align2::CENTER_BOTTOM, s2, hud::font(size), color);
+                let font = hud::font(size);
+                paint.text(at + vec2(0.6, 0.6) * s, Align2::CENTER_BOTTOM, &s2, font.clone(), Color::from_black_alpha(110));
+                paint.text(at, Align2::CENTER_BOTTOM, s2, font, color);
             };
-            text(arrow - vec2(0., 5.5 * s), format!("{} %", p.hp), 10. * s, health);
-            let mut label = self.d.tracks[i].name.clone();
-            if label.chars().count() > 22 {
-                label = label.chars().take(20).collect::<String>() + "...";
-            }
-            text(arrow - vec2(0., 16. * s), label, 11. * s, name);
+            text(tip - vec2(0., 6.4 * s), format!("{} %", p.hp), 6. * s, team);
+            let label = match round.clans.get(&track.id) {
+                Some(clan) => format!("[{clan}] {}", track.name),
+                None => track.name.clone(),
+            };
+            let label = fit(ui, label, 6.6 * s, TAG_WIDTH * s, name);
+            let at = tip - vec2(0., 12.8 * s);
+            let corner = at - vec2(label.size().x * 0.5, label.size().y);
+            paint.galley_with_override_text_color(corner + vec2(0.6, 0.6) * s, label.clone(), Color::from_black_alpha(110));
+            paint.galley(corner, label, name);
             let item = &self.d.items[p.item as usize];
-            hud::paint_icon(ui, hud::item_icon(item), arrow - vec2(0., 29. * s), Align2::CENTER_BOTTOM, 9. * s, Color::WHITE);
+            let at = tip - vec2(0., 24. * s);
+            let w = hud::paint_icon(ui, hud::item_icon(item), at, Align2::CENTER_BOTTOM, 7.5 * s, Color::WHITE);
+            if p.bomb {
+                hud::paint_icon(ui, hud::item_icon("c4"), at - vec2(w * 0.5 + 2. * s, 0.), Align2::RIGHT_BOTTOM, 7.5 * s, Color::WHITE);
+            }
         }
     }
 }
+
+/// Distance (units) under which CS2 starts enlarging the player tags.
+const TAG_NEAR: f32 = 600.;
+/// Widest tag label in px at 900 px view height and tag scale 1. CS2's condensed font fits
+/// "[Teams Negev] chpf_the_king" whole in 64 px; this font needs about 90 for it.
+const TAG_WIDTH: f32 = 90.;
+
+/// CS2's label overflow: the font shrinks to fit `width`, down to 2/3 of `size`, then the
+/// text is cut with an ellipsis.
+fn fit(ui: &egui::Ui, label: String, size: f32, width: f32, color: Color) -> std::sync::Arc<egui::Galley> {
+    let layout = |t: String, size: f32| ui.fonts(|f| f.layout_no_wrap(t, hud::font(size), color));
+    let mut g = layout(label.clone(), size);
+    // Glyph sizes snap to whole pixels, so shrink in steps.
+    let mut k = 1.;
+    while g.size().x > width && k > 2. / 3. {
+        k = (k * (width / g.size().x).min(0.97)).max(2. / 3.);
+        g = layout(label.clone(), size * k);
+    }
+    let chars: Vec<char> = label.chars().collect();
+    let mut n = chars.len();
+    while n > 1 && g.size().x > width {
+        n -= 1;
+        g = layout(chars[..n].iter().collect::<String>().trim_end().to_owned() + "...", size * k);
+    }
+    g
+}
+
+/// `m_iCompTeammateColor` 0..4: blue, green, yellow, orange, purple (Panorama
+/// `color-player-*`), as the thin CS2 tag text actually shows them: the brightest pixels of
+/// each name in he_molly (gurt, Ze-Chrome-, T-BUG, chpf_the_king, BixTheReal_Live).
+const PLAYER_COLORS: [Color; 5] = [
+    Color::from_rgb(131, 179, 206),
+    Color::from_rgb(97, 157, 122),
+    Color::from_rgb(193, 189, 63),
+    Color::from_rgb(220, 129, 55),
+    Color::from_rgb(183, 74, 131),
+];
+/// Health text and fallback name colours (team text colours as shown in the tags).
+const TAG_T: Color = Color::from_rgb(214, 176, 88);
+const TAG_CT: Color = Color::from_rgb(140, 185, 230);
 
 impl Viewer {
     /// CS2's damage direction indicator: a soft red glow on the screen edge facing the

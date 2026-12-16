@@ -845,7 +845,7 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                     paint.rect_filled(rect, 0., Color::from_rgb(163, 161, 157));
                 }
                 self.trails(paint, rect, vp);
-                self.tags(ui, rect, vp, &poses);
+                self.tags(ui, rect, vp, eye, &poses);
                 // CS2 marks hits with a red glow on the attacker's side only (no full frame),
                 // also during the death cam.
                 if self.free.is_none() {
@@ -980,6 +980,8 @@ mod tests {
         let rounds = (1..=2)
             .map(|num| Round {
                 agents: Default::default(),
+                colors: Default::default(),
+                clans: Default::default(),
                 num,
                 start: num * 100,
                 live: num * 100 + 20,
