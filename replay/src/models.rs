@@ -495,6 +495,11 @@ mod tests {
         for id in recorded {
             assert!(matches!(id, 5036|5037) || w.models.library.custom.contains_key(&id), "Missing agent {id}");
         }
+        let audio = crate::sound::cues(&d,&w.surfaces);
+        let steps: std::collections::BTreeSet<_> = audio.iter().map(|c| &c.events[0])
+            .filter(|s| s.ends_with(".StepLeft")).collect();
+        eprintln!("Matched footsteps: {steps:?}");
+        assert!(steps.len() > 3);
         let mut cues = vec![];
         w.models.library.animation_cues(&d, &mut cues);
         assert!(cues.windows(2).all(|pair| pair[0].tick <= pair[1].tick));

@@ -4,6 +4,7 @@ mod models;
 mod demo;
 mod render;
 mod sound;
+mod surfaces;
 mod viewer;
 mod world;
 
@@ -135,7 +136,7 @@ impl eframe::App for App {
                     }
                     let mut view = Viewer::new(demo, self.benchmark);
                     if let Some(renderer) = &self.renderer {
-                        view.load_animation_audio(&renderer.models);
+                        view.prepare_scene(renderer);
                     }
                     if let Some((tick, player)) = self.start.take() {
                         view.start_at(tick, player)

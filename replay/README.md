@@ -83,13 +83,13 @@ through-smoke and flash-assist icons. Hold Tab for the scoreboard. Icons are the
 Panorama SVGs; text uses the game's bundled Noto Sans Bold, because Stratum2 ships encrypted.
 
 **Audio.** Sounds are the game's own, resolved through `soundevents/*.vsndevts_c`: each
-weapon's fire, footsteps and landings, deaths, headshot dinks, HE, flash and molotov
-detonations, bomb plant, defuse and explosion, and C4 beeps that speed up. They play with
+weapon's fire (including distant variants), surface-specific footsteps and landings, deaths, headshot dinks, HE, flash and molotov
+detonations, bomb plant, defuse and explosion, and C4 beeps that speed up. Short Valve CS2 music cues mark round starts and results. World sounds play with
 distance falloff and stereo pan from the camera. Seeking stops playing sounds; above 2×
 playback is silent.
 
 **Not reconstructed.** Client prediction, recoil and view punch, exact eye-height transitions,
-zoom levels, surface-specific footsteps, reverb and occlusion, impact decals, tracers,
+zoom levels, reverb and occlusion, impact decals, tracers,
 moving map objects and translucent overlays. Timers assume standard competitive settings.
 Older demos use the currently installed map layout.
 

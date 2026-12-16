@@ -62,7 +62,7 @@ pub fn transport(playing: bool, speed: f32) {
         let _ = tx.send(Cmd::Transport { playing, speed });
     }
 }
-pub fn play(c: &Cue, eye: Vec3, right: Vec3, pov: u64, speed: f32) {
+pub fn play(c: &Cue, eye: Vec3, right: Vec3, pov: u64, speed: f32, won: bool) {
     let own = c.owner == pov && pov != 0;
     if c.local && !own { return }
     if let Some(tx) = AUDIO.get() {
@@ -71,13 +71,18 @@ pub fn play(c: &Cue, eye: Vec3, right: Vec3, pov: u64, speed: f32) {
         let mut h = DefaultHasher::new();
         (c.tick, c.owner, &c.events, c.pos.to_array().map(f32::to_bits)).hash(&mut h);
         let seed = h.finish() as usize;
-        let _ = tx.send(Cmd::Play { events: c.events.clone(), pos: c.pos, eye, right, own, speed, seed });
+        let mut events = c.events.clone();
+        if events[0] == "Music.WonRound.valve_cs2_01" && !won && pov != 0 {
+            events[0] = "Music.LostRound.valve_cs2_01".into();
+        }
+        let _ = tx.send(Cmd::Play { events, pos: c.pos, eye, right, own, speed, seed });
     }
 }
 
 struct Event {
     files: Vec<String>,
     base: Option<String>,
+    distant: Option<String>,
     volume: f32,
 }
 fn collect(v: &Value) -> Option<Event> {
@@ -96,10 +101,13 @@ fn collect(v: &Value) -> Option<Event> {
             volume = x.as_f64().unwrap_or(1.) as f32;
         }
     }
-    Some(Event { files, base, volume })
+    let distant = o.iter().filter(|(k,_)| k.starts_with("soundevent_"))
+        .flat_map(|(_,v)| v.as_array().unwrap_or_default()).filter_map(Value::as_str)
+        .map(str::to_ascii_lowercase).find(|s| s.ends_with("distant"));
+    Some(Event { files, base, volume, distant })
 }
 
-fn run(dir: PathBuf, rx: Receiver<Cmd>) -> anyhow::Result<()> {
+fn run(dir: PathBuf, rx: Receiver<Cmd>) -> anyhow::Result<usize> {
     let mute = std::env::var_os("DUST_MUTE").is_some();
     let output = if mute { None } else { Some(OutputStream::try_default()?) };
     let src = DirSource::new(dir);
@@ -137,9 +145,17 @@ fn run(dir: PathBuf, rx: Receiver<Cmd>) -> anyhow::Result<()> {
             sinks.clear();
             continue;
         };
+        let to = pos - eye;
+        let dist = to.length();
+        let music = names[0].starts_with("Music.");
         // Resolve the first known event, following `base` for files it inherits.
         let Some((files, volume)) = names.iter().find_map(|name| {
             let mut key = name.to_ascii_lowercase();
+            if !own && dist >= 1500.
+                && let Some(far) = &events.get(&key)?.distant
+                && events.get(far).is_some_and(|ev| !ev.files.is_empty()) {
+                key = far.clone();
+            }
             let volume = events.get(&key)?.volume;
             for _ in 0..4 {
                 let ev = events.get(&key)?;
@@ -167,25 +183,34 @@ fn run(dir: PathBuf, rx: Receiver<Cmd>) -> anyhow::Result<()> {
             eprintln!("sound {} -> {file}", names[0]);
         }
         let Some((_, out)) = &output else { continue };
-        let to = pos - eye;
-        let dist = to.length();
-        let gain = if own { 0.9 } else { volume.min(1.3) / (1. + (dist / 520.).powf(1.6)) };
+        let gain = if music { 0.32 } else if own { 0.9 } else { volume.min(1.3) / (1. + (dist / 520.).powf(1.6)) };
         if gain < 0.015 {
             continue;
         }
-        let pan = if own || dist < 1. { 0. } else { to.normalize().dot(right).clamp(-1., 1.) * 0.8 };
+        let pan = if music || own || dist < 1. { 0. } else { to.normalize().dot(right).clamp(-1., 1.) * 0.8 };
         let (l, r) = (((1. - pan) * 0.5).sqrt() * 1.41, ((1. + pan) * 0.5).sqrt() * 1.41);
         let Ok(sink) = Sink::try_new(out) else { continue };
-        let src = SamplesBuffer::new(ch, rate, data.to_vec());
         sink.set_speed(speed);
-        sink.append(rodio::source::ChannelVolume::new(src, vec![l * gain * 0.6, r * gain * 0.6]));
+        if music {
+            // Keep the music kit stereo. Limit the intro to a stinger and fade its tail.
+            let frames = (rate as usize * 4).min(data.len()/ch as usize);
+            let mut samples = data[..frames*ch as usize].to_vec();
+            for (i,frame) in samples.rchunks_exact_mut(ch as usize).take(rate as usize/3).enumerate() {
+                for sample in frame { *sample *= 3.*i as f32/rate as f32; }
+            }
+            sink.set_volume(gain);
+            sink.append(SamplesBuffer::new(ch, rate, samples));
+        } else {
+            let src = SamplesBuffer::new(ch, rate, data.to_vec());
+            sink.append(rodio::source::ChannelVolume::new(src, vec![l * gain * 0.6, r * gain * 0.6]));
+        }
         sinks.retain(|s| !s.empty());
         if sinks.len() >= 48 {
             sinks.remove(0);
         }
         sinks.push(sink);
     }
-    Ok(())
+    Ok(decoded.values().flatten().count())
 }
 
 fn weapon_events(item: &str) -> Vec<String> {
@@ -209,8 +234,14 @@ fn weapon_events(item: &str) -> Vec<String> {
 }
 
 /// Every sound cue in the match, sorted by tick.
-pub fn cues(d: &Demo) -> Vec<Cue> {
+pub fn cues(d: &Demo, map: &crate::surfaces::Surfaces) -> Vec<Cue> {
     let mut out = vec![];
+    for round in &d.rounds {
+        for (tick,kind) in [(round.start,"StartRound"),(round.end,"WonRound")] {
+            out.push(Cue { local:false, tick, events:vec![format!("Music.{kind}.valve_cs2_01")],
+                pos:Vec3::ZERO, owner:0 });
+        }
+    }
     let track = |id: u64| d.tracks.iter().find(|t| t.id == id);
     for &(tick, id) in &d.shots {
         let Some(p) = track(id).and_then(|t| t.at(tick as f32)) else { continue };
@@ -262,7 +293,7 @@ pub fn cues(d: &Demo) -> Vec<Cue> {
                 out.push(Cue { local: false, tick: b.tick, events: vec!["Default.WalkJump".into()], pos: b.pos(), owner: t.id });
             }
             if a.air_since >= 0 && b.air_since < 0 {
-                out.push(Cue { local: false, tick: b.tick, events: vec!["Land_Concrete.StepLeft".into()], pos: b.pos(), owner: t.id });
+                out.push(Cue { local: false, tick: b.tick, events: vec![format!("Land_{}.StepLeft",map.ground(b.pos())), "Land_Concrete.StepLeft".into()], pos: b.pos(), owner: t.id });
                 continue;
             }
             if b.hp == 0 || b.air_since >= 0 || b.eye < 60. || Vec2::from(b.velocity).length() < 135. {
@@ -271,7 +302,7 @@ pub fn cues(d: &Demo) -> Vec<Cue> {
             if (a.cycle * 2.).floor() != (b.cycle * 2.).floor() {
                 let side = if b.ct { "CT" } else { "T" };
                 // CS2 only defines StepLeft events; each picks among many samples.
-                out.push(Cue { local: false, tick: b.tick, events: vec![format!("{side}_Concrete.StepLeft"), "CT_Concrete.StepLeft".into()], pos: b.pos(), owner: t.id });
+                out.push(Cue { local: false, tick: b.tick, events: vec![format!("{side}_{}.StepLeft",map.ground(b.pos())), format!("{side}_Concrete.StepLeft")], pos: b.pos(), owner: t.id });
             }
         }
     }
@@ -351,4 +382,29 @@ pub fn cues(d: &Demo) -> Vec<Cue> {
     }
     out.sort_by_key(|c| c.tick);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    #[ignore = "Set CS2_GAME_DIR and DUST_MUTE to check installed audio"]
+    fn installed_audio_variants() -> anyhow::Result<()> {
+        assert!(std::env::var_os("DUST_MUTE").is_some());
+        let (tx,rx) = channel();
+        let names = [
+            ("Weapon_AK47.Single",100.), ("Weapon_AK47.Single",2400.),
+            ("CT_Sand.StepLeft",0.), ("T_Wood.StepLeft",0.), ("Land_SolidMetal.StepLeft",0.),
+            ("Music.StartRound.valve_cs2_01",0.), ("Music.WonRound.valve_cs2_01",0.),
+            ("Music.LostRound.valve_cs2_01",0.)
+        ];
+        for (name,distance) in names {
+            tx.send(Cmd::Play { events:vec![name.into()], pos: Vec3::X*distance,
+                eye:Vec3::ZERO, right:Vec3::Y, own:false, speed:1.,seed:0 })?;
+        }
+        drop(tx);
+        let count = run(std::env::var_os("CS2_GAME_DIR").unwrap().into(),rx)?;
+        assert_eq!(count,names.len());
+        Ok(())
+    }
 }

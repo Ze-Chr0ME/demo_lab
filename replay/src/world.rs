@@ -26,6 +26,7 @@ pub struct Batch {
     pub count: i32,
 }
 pub struct World {
+    pub surfaces: crate::surfaces::Surfaces,
     pub models:crate::models::Assets,
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
@@ -359,6 +360,7 @@ pub(crate) struct Surface {
     pub layer: f32,
     tint: Vec3,
     alpha: bool,
+    step: &'static str,
     detail: f32,
 }
 pub(crate) fn surface(archive: &Archive, path: &str, textures: &mut Vec<String>, map: bool) -> Result<Option<Surface>> {
@@ -402,7 +404,11 @@ pub(crate) fn surface(archive: &Archive, path: &str, textures: &mut Vec<String>,
             }) as f32
         });
     let color = |k| Vec4::from_array(m.vector(k).unwrap_or([1.; 4])).truncate();
+    let prop = array(&v,"m_stringAttributes").iter()
+        .find(|a| a.get("m_name").and_then(Value::as_str)==Some("PhysicsSurfaceProperties"))
+        .and_then(|a| a.get("m_value")?.as_str()).unwrap_or("concrete");
     Ok(Some(Surface {
+        step: crate::surfaces::step_name(prop),
         detail,
         layer: layer as f32,
         tint: color("g_vColorTint") * color("g_vLayer1Tint"),
@@ -412,6 +418,8 @@ pub(crate) fn surface(archive: &Archive, path: &str, textures: &mut Vec<String>,
 
 #[derive(Default)]
 struct Geometry {
+    steps: Vec<u8>,
+    names: Vec<&'static str>,
     vertices: Vec<Vertex>,
     // Small spatial batches share one index buffer and one texture array.
     cells: HashMap<(i32, i32), Vec<u32>>,
@@ -439,6 +447,10 @@ impl Geometry {
                     let Some(Some(s)) = materials.get(&draw.material) else {
                         continue;
                     };
+                    let material = self.names.iter().position(|&n| n==s.step).unwrap_or_else(|| {
+                        self.names.push(s.step);
+                        self.names.len()-1
+                    }) as u8;
                     let vb = &mesh.vertices[draw.vertices];
                     // CS2 often splits positions and material attributes into two streams.
                     let attrs = if vb.uvs.is_empty() {
@@ -487,6 +499,7 @@ impl Geometry {
                                 remap[i] = self.vertices.len() as u32;
                                 lo = lo.min(i);
                                 hi = hi.max(i);
+                                self.steps.push(material);
                                 self.vertices.push(Vertex {
                                     xyz: pos.into(),
                                     uv: uv[i],
@@ -580,7 +593,10 @@ impl World {
             }
             geometry.add(&model, &instances, &materials, scale);
         }
+        let steps = std::mem::take(&mut geometry.steps);
+        let names = std::mem::take(&mut geometry.names);
         let (vertices, indices, batches) = geometry.finish();
+        let surfaces = crate::surfaces::Surfaces::build(&vertices,&indices,steps,names);
         ensure!(!indices.is_empty(), "No textured Dust II geometry decoded");
         let indirect = a.light("irradiance", PixelFormat::Bc6h)?;
         let sun = a.light("direct_light_shadows", PixelFormat::Bc7)?;
@@ -618,6 +634,7 @@ impl World {
         );
         Ok(Self {
             models,
+            surfaces,
             vertices,
             indices,
             batches,

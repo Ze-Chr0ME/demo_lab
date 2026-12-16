@@ -53,7 +53,7 @@ impl Viewer {
             .iter()
             .position(|p| p.at(t).is_some_and(|p| p.hp > 0))
             .unwrap_or_default();
-        let cues = if bench { vec![] } else { crate::sound::cues(&d) };
+        let cues = vec![];
         Self {
             bursts: actors::bursts(&d),
             hud_ready: false,
@@ -75,9 +75,10 @@ impl Viewer {
             bench: bench.then(Vec::new),
         }
     }
-    pub fn load_animation_audio(&mut self, models: &crate::models::Library) {
+    pub fn prepare_scene(&mut self, renderer: &Renderer) {
         if self.bench.is_none() {
-            models.animation_cues(&self.d, &mut self.cues);
+            self.cues = crate::sound::cues(&self.d, &renderer.surfaces);
+            renderer.models.animation_cues(&self.d, &mut self.cues);
         }
     }
     /// Opens at a given demo tick and in a given player's eyes (DemoLab passes the moment
@@ -476,7 +477,7 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                 let pov = if self.free.is_some() { 0 } else { self.d.tracks[self.player].id };
                 let first = self.cues.partition_point(|c| c.tick as f32 <= before);
                 for c in self.cues[first..].iter().take_while(|c| c.tick as f32 <= self.t) {
-                    crate::sound::play(c, p.eyes(), right, pov, self.speed);
+                    crate::sound::play(c, p.eyes(), right, pov, self.speed, p.ct == self.d.rounds[self.d.round_at(c.tick as f32)].ct);
                 }
             }
         }
@@ -775,7 +776,7 @@ mod tests {
             defuse_since: match tick { 121..150 => Some(121), 380..700 => Some(380), _ => None },
             ..Default::default()
         }).collect();
-        let cues = crate::sound::cues(&d);
+        let cues = crate::sound::cues(&d, &Default::default());
         let ticks = |name| cues.iter().filter(|c| c.events[0] == name).map(|c| c.tick).collect::<Vec<_>>();
         assert_eq!(ticks("c4.disarmstart"), [121, 380]);
         assert_eq!(ticks("c4.disarmfinish"), [700]);
