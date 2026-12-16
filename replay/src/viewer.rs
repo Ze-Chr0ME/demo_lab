@@ -56,20 +56,45 @@ struct Shots {
     dir: std::path::PathBuf,
     /// Remaining ticks, next one last.
     ticks: Vec<f32>,
+    /// DUST_SHOT_CAMS=name=tick:x,y,z,pitch,yaw;... : named shots, each with its own free camera.
+    named: Vec<(String, f32, Pose)>,
     /// Tick being captured, frames rendered at it, screenshot requested.
     at: Option<(f32, u32, bool)>,
+    /// DUST_SHOT_CAM=x,y,z,pitch,yaw: a fixed free camera (eye position) instead of True view.
+    cam: Option<Pose>,
+    /// File name of the named shot being captured.
+    name: Option<String>,
 }
 impl Shots {
     fn from_env() -> Option<Self> {
         let dir = std::path::PathBuf::from(std::env::var_os("DUST_SHOTS")?);
         let mut ticks: Vec<f32> = std::env::var("DUST_SHOT_TICKS")
-            .ok()?
+            .unwrap_or_default()
             .split(',')
             .filter_map(|t| t.trim().parse().ok())
             .collect();
         ticks.reverse();
+        let mut named: Vec<(String, f32, Pose)> = std::env::var("DUST_SHOT_CAMS")
+            .unwrap_or_default()
+            .split(';')
+            .filter_map(|e| {
+                let (name, rest) = e.trim().split_once('=')?;
+                let (tick, cam) = rest.split_once(':')?;
+                let n: Vec<f32> = cam.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                let tick: f32 = tick.trim().parse().ok()?;
+                (n.len() == 5).then(|| (name.to_string(), tick, Pose { xyz: [n[0], n[1], n[2]], pitch: n[3], yaw: n[4], ..Pose::default() }))
+            })
+            .collect();
+        named.reverse();
+        if ticks.is_empty() && named.is_empty() {
+            return None;
+        }
         let _ = std::fs::create_dir_all(&dir);
-        Some(Self { dir, ticks, at: None })
+        let cam = std::env::var("DUST_SHOT_CAM").ok().and_then(|v| {
+            let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            (n.len() == 5).then(|| Pose { xyz: [n[0], n[1], n[2]], pitch: n[3], yaw: n[4], ..Pose::default() })
+        });
+        Some(Self { dir, ticks, named, at: None, cam, name: None })
     }
 }
 fn save_png(path: &std::path::Path, image: &egui::ColorImage) -> anyhow::Result<()> {
@@ -843,7 +868,10 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                 _ => None,
             }));
             let Some(image) = image else { return };
-            let path = s.dir.join(format!("shot_{}.png", tick.round() as i64));
+            let path = match s.name.take() {
+                Some(n) => s.dir.join(format!("shot_{n}.png")),
+                None => s.dir.join(format!("shot_{}.png", tick.round() as i64)),
+            };
             match save_png(&path, &image) {
                 Ok(()) => eprintln!("Saved {}", path.display()),
                 Err(e) => eprintln!("{}: {e:#}", path.display()),
@@ -851,17 +879,24 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
             s.at = None;
         }
         if s.at.is_none() {
-            let Some(tick) = s.ticks.pop() else {
+            if let Some((name, tick, cam)) = s.named.pop() {
+                s.name = Some(name);
+                s.cam = Some(cam);
+                s.at = Some((tick, 0, false));
+            } else if let Some(tick) = s.ticks.pop() {
+                s.at = Some((tick, 0, false));
+            } else {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
                 return;
-            };
-            s.at = Some((tick, 0, false));
+            }
         }
         let Some((tick, frames, requested)) = &mut s.at else { return };
         let first = self.d.rounds.first().map_or(0., |r| r.start as f32);
         self.t = tick.clamp(first, self.d.end());
         self.playing = false;
-        self.free = None;
+        self.free = s.cam;
+        // DUST_SHOT_CINEMA=1 hides the viewer's own bars, like CS2 with demo_ui_mode 0.
+        self.clean = std::env::var_os("DUST_SHOT_CINEMA").is_some();
         *frames += 1;
         let ready = self.hud_ready && hud::font_ready();
         if !*requested && ready && *frames > 8 {

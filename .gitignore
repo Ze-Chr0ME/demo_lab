@@ -3,3 +3,4 @@ tools/
 dist/
 build/ffmpeg/
 replay/target/
+!replay/tools/

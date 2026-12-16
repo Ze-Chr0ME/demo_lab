@@ -131,6 +131,9 @@ These environment variables are for development:
 | `--size WxH` | Window inner size in points, e.g. `1600x900` |
 | `--player NAME` | Open in this player's eyes (name or SteamID64) |
 | `DUST_SHOTS=<dir>`, `DUST_SHOT_TICKS=a,b,c` | Paused True view of `--player` at each tick (effects at their age then), whole-window PNG with HUD to `<dir>/shot_<tick>.png`, then exit; window opens without focus |
+| `DUST_SHOT_CAM=x,y,z,pitch,yaw` | With `DUST_SHOTS`: a fixed free camera (eye position) instead of True view |
+| `DUST_SHOT_CAMS=name=tick:x,y,z,pitch,yaw;...` | With `DUST_SHOTS`: named shots, each with its own camera, saved as `shot_<name>.png` |
+| `DUST_SHOT_CINEMA=1` | With `DUST_SHOTS`: hide the viewer's own bars (like CS2 with `demo_ui_mode 0`) |
 | `DUST_CAPTURE=<dir>` | Benchmark: dump 3D frames as raw RGBA |
 | `DUST_CAPTURE_UI=<dir>` | Benchmark: dump whole-window screenshots, HUD included |
 | `DUST_BENCH_CHASE=1\|top\|victim\|hit\|nade\|fire` | Benchmark behind the killer, overhead, at a body, in slow motion on hit, following grenades or looking at fire |
@@ -145,3 +148,8 @@ On Windows, `%LOCALAPPDATA%\DustReplay\cache` stores decoded match data, includi
 player names and IDs. It also holds one compressed cache of the processed Dust II
 geometry (about 101 MiB). The viewer rebuilds it when the map or package index changes.
 You can delete the cache with the viewer closed. The installed game files stay in place.
+
+## Comparing with CS2
+
+`tools/cmp/` records reference clips in CS2 (through HLAE, window on the secondary monitor) and builds
+side-by-side frames against the viewer. See `tools/cmp/README.md`.
