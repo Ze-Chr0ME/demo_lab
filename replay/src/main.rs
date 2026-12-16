@@ -77,6 +77,7 @@ impl App {
         }
         self.file = Some(path.clone());
         self.error = None;
+        sound::stop();
         self.view = None;
         self.started = Instant::now();
         let Some(dir) = self.dir.clone().or_else(|| locate(&path)) else {
@@ -133,6 +134,9 @@ impl eframe::App for App {
                         )?)
                     }
                     let mut view = Viewer::new(demo, self.benchmark);
+                    if let Some(renderer) = &self.renderer {
+                        view.load_animation_audio(&renderer.models);
+                    }
                     if let Some((tick, player)) = self.start.take() {
                         view.start_at(tick, player)
                     }

@@ -85,7 +85,12 @@ impl Mesh{
     }
 }
 struct Agent{body:Mesh,hands:Mesh}
-struct Action {main:Clip,secondary:Option<(Rig,Clip)>}
+struct SoundMarker {
+    seconds: f32,
+    event: String,
+    local: bool,
+}
+struct Action {main:Clip,secondary:Option<(Rig,Clip)>,sounds:Vec<SoundMarker>}
 impl Action{
     fn load(a:&Archive,path:&str,rig:&Rig)->Result<Self>{
         let v=a.kv(path)?;
@@ -99,7 +104,16 @@ impl Action{
             secondary=Some((skeleton,clip));
             break
         }
-        Ok(Self{main,secondary})
+        let sounds = array(&v,"m_events").iter().filter_map(|e| {
+            if string(e, "_class").ok()? != "CNmSoundEvent" { return None }
+            let phase = crate::anim::number(e.get("m_flStartTime")?, "m_flValue").ok()?;
+            Some(SoundMarker {
+                seconds: phase.clamp(0., 1.) * main.duration,
+                event: string(e, "m_name").ok()?.to_owned(),
+                local: string(e, "m_relevance").ok() == Some("ClientOnly"),
+            })
+        }).collect();
+        Ok(Self{main,secondary,sounds})
     }
     fn active(&self,age:f32)->Option<(&Self,f32)>{
         (age>=0. && age<self.main.duration).then(|| (self,age/self.main.duration))
@@ -243,6 +257,34 @@ impl Assets{
     }
 }
 impl Library{
+    /// Resolve authored clip markers once per demo. A cancelled reload or
+    /// switch cannot emit the remaining markers of the abandoned action.
+    pub fn animation_cues(&self, d: &Demo, cues: &mut Vec<crate::sound::Cue>) {
+        for track in &d.tracks {
+            for p in &track.poses {
+                let reload = p.tick == p.reload_since;
+                if p.hp == 0 || (!reload && p.tick != p.equipped_since) || (reload && p.silent_reload) {
+                    continue;
+                }
+                let Some(item) = self.items.get(key(&d.items[p.item as usize], p.ct)) else { continue };
+                let action = if reload { &item.view.reload } else { &item.view.draw };
+                let Some(action) = action else { continue };
+                for marker in &action.sounds {
+                    let tick = p.tick + (marker.seconds * d.hz).round() as i32;
+                    let Some(q) = track.at(tick as f32) else { continue };
+                    if q.hp == 0 || q.item != p.item || q.equipped_since != p.equipped_since
+                        || (reload && q.reload_since != p.tick) {
+                        continue;
+                    }
+                    cues.push(crate::sound::Cue {
+                        tick, pos: q.eyes(), owner: track.id,
+                        events: vec![marker.event.clone()], local: marker.local,
+                    });
+                }
+            }
+        }
+        cues.sort_by_key(|cue| cue.tick);
+    }
     pub fn draws(&self,d:&Demo,t:f32,poses:&[Option<Pose>],pov:Option<usize>,eye:Vec3)->Vec<Draw>{
         let mut draws=Vec::with_capacity(2*poses.len());
         let tick=t as i32;
@@ -347,5 +389,26 @@ fn apply(base:&mut [crate::anim::Joint],layer:&[crate::anim::Joint],additive:boo
         let mut target=*b;
         if additive{target.p+=a.p;target.q=a.q*b.q;target.scale+=a.scale;}
         *a=a.mix(target,weight);
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    #[ignore = "Set DUST_TEST_DEMO and CS2_GAME_DIR for a local Dust II match"]
+    fn animation_markers_follow_demo_actions() -> Result<()> {
+        use std::path::Path;
+        let d = Demo::load(Path::new(&std::env::var_os("DUST_TEST_DEMO").unwrap()))?;
+        let w = crate::world::World::load(Path::new(&std::env::var_os("CS2_GAME_DIR").unwrap()))?;
+        let mut cues = vec![];
+        w.models.library.animation_cues(&d, &mut cues);
+        assert!(cues.windows(2).all(|pair| pair[0].tick <= pair[1].tick));
+        assert!(cues.iter().any(|c| c.local));
+        let clips = cues.iter().filter(|c| c.events[0].to_ascii_lowercase().contains("clipin")).count();
+        eprintln!("{} animation cues including {clips} magazine insertions", cues.len());
+        assert!(clips > 0);
+        Ok(())
     }
 }

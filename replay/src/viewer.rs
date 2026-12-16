@@ -75,6 +75,11 @@ impl Viewer {
             bench: bench.then(Vec::new),
         }
     }
+    pub fn load_animation_audio(&mut self, models: &crate::models::Library) {
+        if self.bench.is_none() {
+            models.animation_cues(&self.d, &mut self.cues);
+        }
+    }
     /// Opens at a given demo tick and in a given player's eyes (DemoLab passes the moment
     /// shown in its 2D replay). Out-of-range ticks are clamped; an unknown player is ignored.
     pub fn start_at(&mut self, tick: Option<f32>, player: Option<u64>) {
@@ -444,6 +449,7 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
             }
         }
         let before = self.t;
+        let transport = (self.playing, self.speed);
         if self.playing {
             // Preserve sub-tick precision at high refresh rates late in a match.
             let step = dt.min(0.25) * self.speed * self.d.hz + self.residual;
@@ -451,7 +457,19 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
             self.residual = step - (next - self.t);
             self.t = next;
         }
-        if self.playing && self.speed <= 2. && self.t > before && self.t - before < self.d.hz * 0.5 {
+        let advanced = self.t;
+        self.keys(ctx, dt.min(0.05));
+        let open = !self.clean && self.transport && self.controls(ctx);
+        self.t = self.t.clamp(self.d.rounds[0].start as f32, self.d.end());
+        if self.t >= self.d.end() {
+            self.playing = false
+        }
+        // Check for a seek after applying keyboard and timeline input. Even a
+        // one-tick step invalidates sounds from the previous point in time.
+        if self.t != advanced || advanced - before >= self.d.hz * 0.5 || self.t >= self.d.end() {
+            self.residual = 0.;
+            crate::sound::stop();
+        } else if transport.0 && self.playing && self.speed <= 2. && self.t > before {
             let view = self.free.or_else(|| self.d.tracks.get(self.player).and_then(|p| p.at(self.t)));
             if let Some(p) = view {
                 let right = p.forward().cross(Vec3::Z).normalize_or_zero();
@@ -462,14 +480,8 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                 }
             }
         }
-        if (self.t - before).abs() >= self.d.hz * 0.5 {
-            crate::sound::stop();
-        }
-        self.keys(ctx, dt.min(0.05));
-        let open = !self.clean && self.transport && self.controls(ctx);
-        self.t = self.t.clamp(self.d.rounds[0].start as f32, self.d.end());
-        if self.t >= self.d.end() {
-            self.playing = false
+        if transport != (self.playing, self.speed) {
+            crate::sound::transport(self.playing, self.speed);
         }
         if let Some(samples) = &mut self.bench {
             samples.push(dt * 1000.);
@@ -749,6 +761,25 @@ mod tests {
         };
         let ctx = egui::Context::default();
         let _ = ctx.run(raw, |c| v.keys(c, 0.01));
+    }
+    #[test]
+    fn interrupted_defuse_restarts_audio_and_stops_beeps_on_completion() {
+        let mut d = fixture().d;
+        d.rounds[0].end = 990;
+        d.rounds.truncate(1);
+        d.bomb = vec![(110, "finish_plant".into(), [1.; 3]), (700, "defuse".into(), [1.; 3])];
+        let tr = &mut d.tracks[0];
+        tr.poses = (115..701).map(|tick| Pose {
+            tick, hp: 100, ct: true, kit: true, air_since: -1,
+            defuse_since: match tick { 121..150 => Some(121), 380..700 => Some(380), _ => None },
+            ..Default::default()
+        }).collect();
+        let cues = crate::sound::cues(&d);
+        let ticks = |name| cues.iter().filter(|c| c.events[0] == name).map(|c| c.tick).collect::<Vec<_>>();
+        assert_eq!(ticks("c4.disarmstart"), [121, 380]);
+        assert_eq!(ticks("c4.disarmfinish"), [700]);
+        let beeps = ticks("C4.PlantSoundB");
+        assert!(beeps.len() > 5 && beeps.iter().all(|t| *t < 700));
     }
     #[test]
     fn playback_panel_is_independent_of_cinema() {
