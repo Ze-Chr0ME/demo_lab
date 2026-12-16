@@ -237,7 +237,8 @@ mod tests {
     fn smoke_refills_and_decoy_stops() {
         use crate::smoke::opening;
         assert_eq!(opening(-0.2), 0.);
-        assert!(opening(0.25) > 180.);
+        // The Xbox and mid-door clips retain a bank around the opening.
+        assert!((115.0..130.0).contains(&opening(0.25)));
         assert!(opening(1.) < opening(0.25));
         assert_eq!(opening(2.), 0.);
         let decoy = crate::demo::Decoy {

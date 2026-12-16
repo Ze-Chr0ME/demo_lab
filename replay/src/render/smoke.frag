@@ -10,7 +10,8 @@ uniform vec4 params;    // age, wavefront distance, remaining opacity, phase
 uniform vec4 lighting;  // ambient, direct, interior darkening, density
 uniform vec4 scales;    // low/high frequency, low/high strength
 uniform vec4 motion;    // speed, boil, ray step, noise strength
-uniform float team;
+uniform float team,disturbance;
+uniform vec4 flash;
 uniform int hole_count,shot_count;
 uniform vec4 holes[4],tunnels[8];
 out vec4 finalColor;
@@ -110,6 +111,8 @@ void main(){
             float erosion=1.04-3.1*fade+.011*p.z;
             d*=smoothstep(erosion-.45,erosion+.4,n*1.2);
         }
+        // The exposed crown collapses first, leaving a low bank.
+        d*=1.-smoothstep(66.,108.,z+n*24.)*disturbance;
         d*=gaps(p+center,n);
         if(d>0.001){
             float k=exp2(-lighting.w*.225*d*stepLen);
@@ -137,6 +140,11 @@ void main(){
             float slope=(low.g-up.g)*11.+(low.b-up.b)*6.+fine*.61;
             lin*=clamp(1.+slope*(.18+.23*highZ),.60,1.50);
             vec3 color=grade(lin*mix(vec3(1.),early_tint,tint));
+            color*=1.-disturbance*vec3(.46,.41,.35);
+            if(flash.w>0.){
+                vec3 delta=p+center-flash.xyz;
+                color=mix(color,vec3(1.25,1.04,.78),flash.w*exp(-dot(delta,delta)*.000077));
+            }
             acc+=T*(1.-k)*color;
             T*=k;
         }

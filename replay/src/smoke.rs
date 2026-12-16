@@ -270,6 +270,8 @@ pub struct Volume {
     pub seed: f32,
     pub ct: bool,
     pub holes: Vec<[f32; 4]>,
+    pub flash: [f32; 4], // World position and strength of the brightest burst.
+    pub disturbance: f32,
     pub tunnels: Vec<[[f32; 4]; 2]>,
 }
 
@@ -303,6 +305,8 @@ pub fn frame(d: &Demo, clouds: &[Cloud], t: f32) -> Vec<Volume> {
             let center = Vec3::from(e.pos) + OFFSET;
             let tick = t as i32;
             let mut holes = Vec::new();
+            let mut flash = [0.; 4];
+            let mut disturbance = 0_f32;
             let mut insert = |p: Vec3, r: f32| {
                 if holes.len() < 4 && r > 0. && p.distance_squared(center) < (r + 260.).powi(2) {
                     holes.push(p.extend(r).into());
@@ -312,10 +316,18 @@ pub fn frame(d: &Demo, clouds: &[Cloud], t: f32) -> Vec<Volume> {
             for &(at, p, kind) in d.detonations[..end]
                 .iter()
                 .rev()
-                .take_while(|b| b.0 >= e.start && t - (b.0 as f32) < 2. * d.hz)
+                .take_while(|b| b.0 >= e.start && t - (b.0 as f32) < 3. * d.hz)
             {
                 if kind == 2 {
-                    insert(p.into(), opening((t - at as f32) / d.hz));
+                    let elapsed = (t - at as f32) / d.hz;
+                    let pos = Vec3::from(p);
+                    insert(pos, opening(elapsed));
+                    let weight = ((300. - pos.distance(center)) / 155.).clamp(0., 1.);
+                    let [light, displacement] = blast_response(elapsed);
+                    if light * weight > flash[3] {
+                        flash = pos.extend(light * weight).into();
+                    }
+                    disturbance = disturbance.max(weight * displacement);
                 }
             }
             let end = d.flights.partition_point(|b| b.0 <= tick);
@@ -353,6 +365,8 @@ pub fn frame(d: &Demo, clouds: &[Cloud], t: f32) -> Vec<Volume> {
                 fade,
                 seed: (e.start % 97) as f32 * 0.127,
                 ct: cloud.ct,
+                flash,
+                disturbance,
                 holes,
                 tunnels,
             })
@@ -361,8 +375,23 @@ pub fn frame(d: &Demo, clouds: &[Cloud], t: f32) -> Vec<Volume> {
 }
 
 pub fn opening(age: f32) -> f32 {
-    let x = ((age - 0.42) / 1.45).clamp(0., 1.);
-    218. * (age / 0.12).clamp(0., 1.) * (1. - x * x * (3. - 2. * x))
+    // The local void opens after the flash. The rest of the cloud stays
+    // low and dark well after this central channel has closed.
+    122. * ramp(0.045, 0.22, age) * (1. - ramp(0.46, 1.98, age))
+}
+
+fn ramp(start: f32, end: f32, t: f32) -> f32 {
+    let x = ((t - start) / (end - start)).clamp(0., 1.);
+    x * x * (3. - 2. * x)
+}
+
+// At Xbox and mid the burst illuminates the cloud around ticks +7..12,
+// the crown collapses at +18, and the smoke remains disturbed past +130.
+fn blast_response(age: f32) -> [f32; 2] {
+    [
+        ramp(0.035, 0.13, age) * (1. - ramp(0.17, 0.28, age)),
+        ramp(0.10, 0.28, age) * (1. - ramp(1.38, 2.99, age)),
+    ]
 }
 
 pub struct Material {
@@ -493,6 +522,16 @@ mod tests {
         assert_eq!(rim.1, 1.);
         assert!(wisps.1 > 0. && wisps.1 < rim.1);
         assert_eq!(envelope(22., 0.85).1, 0.);
+    }
+
+    #[test]
+    fn flash_precedes_displacement_and_the_crown_recovers_last() {
+        assert_eq!(blast_response(0.), [0., 0.]);
+        assert_eq!(blast_response(0.14)[0], 1.);
+        assert_eq!(blast_response(0.3), [0., 1.]);
+        assert_eq!(opening(2.), 0.);
+        assert!(blast_response(2.)[1] > 0.);
+        assert_eq!(blast_response(3.), [0., 0.]);
     }
 
     #[test]

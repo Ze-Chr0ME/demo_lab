@@ -63,7 +63,7 @@ pub(super) struct Pass {
     noise: gl::Texture,
     field: gl::Texture,
     cache: Mutex<Cache>,
-    u: [gl::UniformLocation; 12],
+    u: [gl::UniformLocation; 14],
 }
 
 impl Pass {
@@ -191,6 +191,8 @@ impl Pass {
                 "static_light",
                 "viewport",
                 "team",
+                "flash",
+                "disturbance",
             ]
             .map(|n| g.get_uniform_location(program, n).unwrap());
             Ok(Self {
@@ -348,6 +350,8 @@ impl Pass {
                 g.uniform_3_f32_slice(Some(&u[1]), &m.center.to_array());
                 g.uniform_4_f32(Some(&u[4]), m.age, m.spread, m.fade, m.seed);
                 g.uniform_1_f32(Some(&u[11]), if m.ct { 1. } else { 0. });
+                g.uniform_4_f32_slice(Some(&u[12]), &m.flash);
+                g.uniform_1_f32(Some(&u[13]), m.disturbance);
                 if !m.holes.is_empty() {
                     g.uniform_4_f32_slice(Some(&u[5]), m.holes.as_flattened());
                 }
