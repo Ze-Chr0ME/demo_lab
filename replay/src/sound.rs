@@ -1,0 +1,272 @@
+//! Game audio. CS2 sound events are read from the installed `soundevents/*.vsndevts_c`,
+//! their `.vsnd` files decoded once on a background thread, and played with distance
+//! attenuation and stereo pan relative to the camera. All cues come from demo data, so the
+//! sound is deterministic: scrubbing or seeking never replays the skipped span.
+use crate::demo::{Demo, GRENADES};
+use glam::{Vec2, Vec3};
+use heatel::{Budget, DirSource, Resource, Sound, Vpk, kv3::Value};
+use rodio::{OutputStream, Sink, Source, buffer::SamplesBuffer};
+use std::{
+    collections::HashMap,
+    io::Cursor,
+    path::PathBuf,
+    sync::{
+        OnceLock,
+        mpsc::{Receiver, Sender, channel},
+    },
+};
+
+/// One sound the demo implies: a tick, event names to try in order, and where it happens.
+pub struct Cue {
+    pub tick: i32,
+    pub events: Vec<String>,
+    pub pos: Vec3,
+    /// Who made it, so the POV player's own sounds play centred.
+    pub owner: u64,
+}
+
+enum Cmd {
+    Play { events: Vec<String>, pos: Vec3, eye: Vec3, right: Vec3, own: bool, speed: f32 },
+    Stop,
+}
+
+static AUDIO: OnceLock<Sender<Cmd>> = OnceLock::new();
+
+/// Starts the audio thread for the game folder. Silent (no error) if there's no output device.
+pub fn init(dir: PathBuf) {
+    if AUDIO.get().is_some() {
+        return;
+    }
+    let (tx, rx) = channel();
+    if AUDIO.set(tx).is_ok() {
+        std::thread::Builder::new()
+            .name("audio".into())
+            .spawn(move || {
+                if let Err(e) = run(dir, rx) {
+                    eprintln!("Audio off: {e:#}");
+                }
+            })
+            .ok();
+    }
+}
+pub fn stop() {
+    if let Some(tx) = AUDIO.get() {
+        let _ = tx.send(Cmd::Stop);
+    }
+}
+pub fn play(c: &Cue, eye: Vec3, right: Vec3, pov: u64, speed: f32) {
+    if let Some(tx) = AUDIO.get() {
+        let _ = tx.send(Cmd::Play { events: c.events.clone(), pos: c.pos, eye, right, own: c.owner == pov && pov != 0, speed });
+    }
+}
+
+struct Event {
+    files: Vec<String>,
+    base: Option<String>,
+    volume: f32,
+}
+fn collect(v: &Value) -> Option<Event> {
+    let o = v.as_object()?;
+    let mut files = vec![];
+    let (mut base, mut volume) = (None, 1.);
+    for (k, x) in o.iter() {
+        if k.starts_with("vsnd_files") {
+            match x.as_array() {
+                Some(a) => files.extend(a.iter().filter_map(|s| s.as_str().map(str::to_owned))),
+                None => files.extend(x.as_str().map(str::to_owned)),
+            }
+        } else if k == "base" {
+            base = x.as_str().map(|s| s.to_ascii_lowercase());
+        } else if k == "volume" {
+            volume = x.as_f64().unwrap_or(1.) as f32;
+        }
+    }
+    Some(Event { files, base, volume })
+}
+
+fn run(dir: PathBuf, rx: Receiver<Cmd>) -> anyhow::Result<()> {
+    let (_stream, out) = OutputStream::try_default()?;
+    let src = DirSource::new(dir);
+    let pak = Vpk::open(&src, "pak01_dir.vpk")?;
+    let mut events: HashMap<String, Event> = HashMap::new();
+    for e in pak.entries().filter(|e| e.ext() == "vsndevts_c") {
+        let Ok(b) = pak.read(&src, e) else { continue };
+        let Ok(r) = Resource::parse(&b) else { continue };
+        let Some(Ok(root)) = r.data() else { continue };
+        let Some(o) = root.as_object() else { continue };
+        for (name, v) in o.iter() {
+            if let Some(ev) = collect(v) {
+                events.insert(name.to_ascii_lowercase(), ev);
+            }
+        }
+    }
+    eprintln!("Audio: {} sound events", events.len());
+    let mut decoded: HashMap<String, Option<(u16, u32, std::sync::Arc<[f32]>)>> = HashMap::new();
+    let mut sinks: Vec<Sink> = vec![];
+    let mut n = 0usize;
+    // DUST_MUTE: resolve and decode everything but play silently (testing). DUST_AUDIO_LOG: print each cue.
+    let mute = std::env::var_os("DUST_MUTE").is_some();
+    let log = std::env::var_os("DUST_AUDIO_LOG").is_some();
+    for cmd in rx {
+        let Cmd::Play { events: names, pos, eye, right, own, speed } = cmd else {
+            sinks.clear();
+            continue;
+        };
+        // Resolve the first known event, following `base` for files it inherits.
+        let Some((files, volume)) = names.iter().find_map(|name| {
+            let mut key = name.to_ascii_lowercase();
+            let volume = events.get(&key)?.volume;
+            for _ in 0..4 {
+                let ev = events.get(&key)?;
+                if !ev.files.is_empty() {
+                    return Some((ev.files.clone(), volume));
+                }
+                key = ev.base.clone()?;
+            }
+            None
+        }) else {
+            continue;
+        };
+        n = n.wrapping_mul(2654435761).wrapping_add(1);
+        let file = &files[n % files.len()];
+        let clip = decoded.entry(file.clone()).or_insert_with(|| {
+            let path = format!("{}_c", file.trim_end_matches("_c"));
+            let bytes = pak.read_file(&src, &path).ok()?;
+            let sound = Sound::parse(&bytes, &mut Budget::default()).ok()?;
+            let dec = rodio::Decoder::new(Cursor::new(sound.file().into_owned())).ok()?;
+            let (ch, rate) = (dec.channels(), dec.sample_rate());
+            let samples: Vec<f32> = dec.convert_samples().collect();
+            Some((ch, rate, samples.into()))
+        });
+        let Some((ch, rate, data)) = clip.clone() else { continue };
+        if log {
+            eprintln!("sound {} -> {file}", names[0]);
+        }
+        let to = pos - eye;
+        let dist = to.length();
+        let gain = if mute { 0.0001 } else if own { 0.9 } else { volume.min(1.3) / (1. + (dist / 520.).powf(1.6)) };
+        if gain < 0.015 && !mute {
+            continue;
+        }
+        let pan = if own || dist < 1. { 0. } else { to.normalize().dot(right).clamp(-1., 1.) * 0.8 };
+        let (l, r) = (((1. - pan) * 0.5).sqrt() * 1.41, ((1. + pan) * 0.5).sqrt() * 1.41);
+        let Ok(sink) = Sink::try_new(&out) else { continue };
+        let src = SamplesBuffer::new(ch, rate, data.to_vec());
+        sink.append(rodio::source::ChannelVolume::new(src.speed(speed), vec![l * gain * 0.6, r * gain * 0.6]));
+        sinks.retain(|s| !s.empty());
+        if sinks.len() > 48 {
+            sinks.remove(0);
+        }
+        sinks.push(sink);
+    }
+    Ok(())
+}
+
+fn weapon_events(item: &str) -> Vec<String> {
+    let name = match item {
+        "m4a1_silencer" | "m4a1s" => return vec!["Weapon_M4A1.Silenced".into(), "Weapon_M4A1S.Single".into()],
+        "usp_silencer" | "usp" => return vec!["Weapon_USP.SilencedShot".into(), "Weapon_USP.Single".into()],
+        "m4a1" | "m4a4" => "M4A1",
+        "glock" | "glock18" => "Glock",
+        "deagle" => "DEagle",
+        "hkp2000" => "HKP2000",
+        "fiveseven" => "FiveSeven",
+        "galilar" => "GalilAR",
+        "elite" => "Elite",
+        "cz75a" => "CZ75A",
+        "p250" => "P250",
+        "revolver" => "Revolver",
+        s if s.starts_with("knife") || s == "bayonet" => return vec!["Weapon_Knife.Slash".into()],
+        s => return vec![format!("Weapon_{}.Single", s.to_ascii_uppercase()), format!("Weapon_{s}.Single")],
+    };
+    vec![format!("Weapon_{name}.Single")]
+}
+
+/// Every sound cue in the match, sorted by tick.
+pub fn cues(d: &Demo) -> Vec<Cue> {
+    let mut out = vec![];
+    let track = |id: u64| d.tracks.iter().find(|t| t.id == id);
+    for &(tick, id) in &d.shots {
+        let Some(p) = track(id).and_then(|t| t.at(tick as f32)) else { continue };
+        let item = d.items.get(p.item as usize).map_or("", String::as_str);
+        if GRENADES.iter().any(|g| item.contains(&g[..4])) || item.contains("grenade") || item == "c4" {
+            continue;
+        }
+        out.push(Cue { tick, events: weapon_events(item), pos: p.eyes(), owner: id });
+    }
+    for k in &d.kills {
+        let Some(p) = track(k.victim).and_then(|t| t.at(k.tick as f32 - 1.)) else { continue };
+        let hit = if k.head {
+            vec!["Player.DeathHeadShot.Onlooker".into(), "Player.DeathHeadShot.Dink".into()]
+        } else {
+            vec!["Player.DeathBody.Onlooker".into(), "Player.DeathBody.Flesh".into()]
+        };
+        out.push(Cue { tick: k.tick, events: hit, pos: p.eyes(), owner: 0 });
+        out.push(Cue { tick: k.tick, events: vec!["Player.Death".into()], pos: p.eyes(), owner: k.victim });
+    }
+    // Footsteps: running players step twice per stride cycle; walking and crouching are silent.
+    for t in &d.tracks {
+        for w in t.poses.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            if b.hp == 0 || b.air_since >= 0 || b.eye < 60. || Vec2::from(b.velocity).length() < 135. {
+                continue;
+            }
+            if (a.cycle * 2.).floor() != (b.cycle * 2.).floor() {
+                let side = if b.ct { "CT" } else { "T" };
+                // CS2 only defines StepLeft events; each picks among many samples.
+                out.push(Cue { tick: b.tick, events: vec![format!("{side}_Concrete.StepLeft"), "CT_Concrete.StepLeft".into()], pos: b.pos(), owner: t.id });
+            }
+            if a.air_since >= 0 && b.air_since < 0 {
+                out.push(Cue { tick: b.tick, events: vec!["Land_Concrete.StepLeft".into()], pos: b.pos(), owner: t.id });
+            }
+        }
+    }
+    // Grenades: the last flight sample of each throw is where it went off.
+    let mut ends: HashMap<i32, (i32, [f32; 3], u8)> = HashMap::new();
+    for &(tick, pos, kind, id) in &d.flights {
+        let e = ends.entry(id).or_insert((tick, pos, kind));
+        if tick >= e.0 && tick - e.0 < 64 * 20 {
+            *e = (tick, pos, kind);
+        }
+    }
+    for (_, (tick, pos, kind)) in ends {
+        let events: &[&str] = match kind {
+            1 => &["Flashbang.Explode"],
+            2 => &["BaseGrenade.Explode", "HEGrenade.Detonate"],
+            _ => continue,
+        };
+        out.push(Cue { tick, events: events.iter().map(|s| s.to_string()).collect(), pos: pos.into(), owner: 0 });
+    }
+    for e in &d.effects {
+        let events: &[&str] = if e.smoke { &["BaseSmokeEffect.Sound", "SmokeGrenade.Detonate", "Smoke.Emit"] } else { &["Molotov.Start", "Inferno.Start"] };
+        out.push(Cue { tick: e.start, events: events.iter().map(|s| s.to_string()).collect(), pos: e.pos.into(), owner: 0 });
+    }
+    for (tick, event, pos) in &d.bomb {
+        let events: &[&str] = match event.as_str() {
+            "finish_plant" | "plant" => &["C4.PlantSound"],
+            "defused" => &["c4.disarmfinish", "C4.DisarmFinish"],
+            "exploded" => &["c4.explode", "C4.Explode"],
+            "begin_defuse" => &["c4.disarmstart", "C4.DisarmStart"],
+            _ => continue,
+        };
+        out.push(Cue { tick: *tick, events: events.iter().map(|s| s.to_string()).collect(), pos: (*pos).into(), owner: 0 });
+    }
+    // Planted bomb beeps speed up from about once a second to ten a second over 40 s.
+    for (i, (tick, event, pos)) in d.bomb.iter().enumerate() {
+        if event != "finish_plant" && event != "plant" {
+            continue;
+        }
+        let end = d.bomb[i + 1..].first().map_or(*tick + (d.hz * 40.) as i32, |b| b.0);
+        let mut s = 0f32;
+        while s < 40. {
+            let at = *tick + (s * d.hz) as i32;
+            if at >= end {
+                break;
+            }
+            out.push(Cue { tick: at, events: vec!["C4.PlantSoundB".into(), "C4.PlantSound".into()], pos: (*pos).into(), owner: 0 });
+            s += 0.1 + 0.9 * (1. - s / 40.).powf(1.5);
+        }
+    }
+    out.sort_by_key(|c| c.tick);
+    out
+}

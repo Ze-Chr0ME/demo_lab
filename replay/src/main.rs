@@ -3,6 +3,7 @@ mod anim;
 mod models;
 mod demo;
 mod render;
+mod sound;
 mod viewer;
 mod world;
 
@@ -93,7 +94,10 @@ impl App {
                     || Demo::load(&path),
                     || {
                         if need_map {
-                            World::load(&dir)
+                            {
+                                sound::init(dir.clone());
+                                World::load(&dir)
+                            }
                                 .context("Reading the local Dust II map")
                                 .map(Some)
                         } else {
@@ -226,7 +230,7 @@ fn main() -> eframe::Result {
         .with_drag_and_drop(true)
         .with_inner_size([1440., 900.])
         .with_min_inner_size([940., 580.])
-        .with_active(!benchmark);
+        .with_active(!benchmark && std::env::var_os("DUST_AUTOPLAY").is_none());
     if let Some((x, y)) = pos.as_deref().and_then(|p| p.split_once(','))
         && let (Ok(x), Ok(y)) = (x.trim().parse::<f32>(), y.trim().parse::<f32>())
     {

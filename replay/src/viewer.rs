@@ -37,6 +37,7 @@ pub struct Viewer {
     auto: bool,
     rate: f32,
     bench: Option<Vec<f32>>,
+    cues: Vec<crate::sound::Cue>,
 }
 impl Viewer {
     pub fn new(d: Demo, bench: bool) -> Self {
@@ -46,11 +47,13 @@ impl Viewer {
             .iter()
             .position(|p| p.at(t).is_some_and(|p| p.hp > 0))
             .unwrap_or_default();
+        let cues = if bench { vec![] } else { crate::sound::cues(&d) };
         Self {
+            cues,
             d,
             t,
             residual: 0.,
-            playing: bench,
+            playing: bench || std::env::var_os("DUST_AUTOPLAY").is_some(),
             speed: 1.,
             player,
             free: None,
@@ -379,12 +382,27 @@ H   Cinema   ·   F11   Fullscreen";
                 1. / (0.94 / self.rate + 0.06 * dt)
             }
         }
+        let before = self.t;
         if self.playing {
             // Preserve sub-tick precision at high refresh rates late in a match.
             let step = dt.min(0.25) * self.speed * self.d.hz + self.residual;
             let next = self.t + step;
             self.residual = step - (next - self.t);
             self.t = next;
+        }
+        if self.playing && self.speed <= 2. && self.t > before && self.t - before < self.d.hz * 0.5 {
+            let view = self.free.or_else(|| self.d.tracks.get(self.player).and_then(|p| p.at(self.t)));
+            if let Some(p) = view {
+                let right = p.forward().cross(Vec3::Z).normalize_or_zero();
+                let pov = if self.free.is_some() { 0 } else { self.d.tracks[self.player].id };
+                let first = self.cues.partition_point(|c| c.tick as f32 <= before);
+                for c in self.cues[first..].iter().take_while(|c| c.tick as f32 <= self.t) {
+                    crate::sound::play(c, p.eyes(), right, pov, self.speed);
+                }
+            }
+        }
+        if (self.t - before).abs() >= self.d.hz * 0.5 {
+            crate::sound::stop();
         }
         self.keys(ctx, dt.min(0.05));
         let open = !self.clean && self.controls(ctx);
