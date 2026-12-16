@@ -15,6 +15,10 @@ pub struct Pose {
     pub cycle:f32,
     pub air_since:i32,
     pub reload_since:i32,
+    pub silent_reload: bool,
+    pub defuse_since: Option<i32>,
+    pub clip: Option<u8>,
+    pub blinded: bool,
     pub equipped_since:i32,
     pub ct: bool,
     pub hp: u8,
@@ -184,6 +188,10 @@ impl Extend<PlayerState> for Segment {
                 cycle:0.,
                 air_since:if r.is_jumping {r.tick}else{-1},
                 reload_since:if r.is_reloading==Some(true) {r.tick}else{-1},
+                silent_reload: r.is_silent_reloading == Some(true),
+                defuse_since: r.is_defusing.then_some(r.tick),
+                clip: None,
+                blinded: r.is_blinded,
                 equipped_since:r.tick,
                 ct: side == "counter-terrorist",
                 hp: r.health.clamp(0, 100) as u8,
@@ -210,7 +218,7 @@ impl Demo {
             use std::hash::{DefaultHasher, Hash, Hasher};
             let mut h = DefaultHasher::new();
             (path.canonicalize().ok(), meta.len(), meta.modified().ok()).hash(&mut h);
-            d.cache_dir().join(format!("v7-{:016x}.bin", h.finish()))
+            d.cache_dir().join(format!("v8-{:016x}.bin", h.finish()))
         });
         if let Some(file) = &cache
             && let Ok(raw) = fs::read(file)
@@ -281,7 +289,7 @@ impl Demo {
             .iter()
             .filter_map(|s| Some((s.tick, s.victim_steamid?, s.duration)))
             .collect();
-        let bomb: Vec<(i32, String, [f32; 3])> = events
+        let mut bomb: Vec<(i32, String, [f32; 3])> = events
             .bomb
             .iter()
             .map(|s| {
@@ -296,6 +304,16 @@ impl Demo {
                 )
             })
             .collect();
+        // Awpy's bomb dataset omits detonation. Derive it from the actual
+        // round result, never from an assumed 40 second timer.
+        for r in input.rounds().iter().filter(|r| r.reason_name == "target_bombed") {
+            if let Some((_, _, pos)) = bomb.iter().rev().find(|(t, event, _)| {
+                *t >= r.start_tick.unwrap_or(first) && *t <= r.end_tick && event == "finish_plant"
+            }) {
+                bomb.push((r.end_tick, "exploded".into(), *pos));
+            }
+        }
+        bomb.sort_by_key(|e| e.0);
         let item_events = parser.item_events().unwrap_or_else(|e| {
             eprintln!("Item events unavailable: {e:#}");
             vec![]
@@ -317,14 +335,21 @@ impl Demo {
                 smoke: false,
             }))
             .collect();
+        // Source reuses entity slots. Assign each trajectory its own ID so
+        // later throws cannot overwrite earlier bursts or bounce sounds.
+        let mut flight_ids = HashMap::new();
         let mut flights: Vec<_> = projectiles
             .grenades
             .iter()
-            .map(|s| (s.tick, [s.x, s.y, s.z], grenade_kind(&s.grenade_type), s.entity_id))
+            .map(|s| {
+                let next = flight_ids.len() as i32;
+                let id = flight_ids.entry((s.entity_id, s.entity_serial, s.start_tick)).or_insert(next);
+                (s.tick, [s.x, s.y, s.z], grenade_kind(&s.grenade_type), *id)
+            })
             .collect();
         flights.sort_unstable_by_key(|s| s.0);
         let mut players = HashMap::new();
-        let mut items = Vec::new();
+        let mut items = vec![String::new()];
         for segment in
             parser.snapshots_query_chunks::<Segment>(None, &Default::default(), first, last)?
         {
@@ -359,10 +384,33 @@ impl Demo {
         ensure!(!tracks.is_empty(), "No player perspectives in this demo");
         tracks.sort_by_key(|p| p.id);
         for tr in &mut tracks {
+            let mut fired = events.shots.iter().filter(|s| s.steamid == Some(tr.id)).peekable();
+            let mut clips = vec![None; items.len()];
             // The snapshot exposes duck as a bit. Ease the height over a few ticks.
             let mut prev = Pose::default();
             for p in &mut tr.poses {
+                if prev.hp == 0 || p.tick - prev.tick > 8 {
+                    clips.fill(None);
+                }
+                for (old, new) in [(prev.primary, p.primary), (prev.secondary, p.secondary)] {
+                    if old != new {
+                        clips[new as usize] = None;
+                    }
+                }
+                if prev.reload_since >= 0 && p.reload_since < 0 && p.item == prev.item {
+                    clips[p.item as usize] = None;
+                }
+                while let Some(shot) = fired.next_if(|s| s.tick <= p.tick) {
+                    let name = shot.weapon.trim_start_matches("weapon_");
+                    if let Some(i) = items.iter().position(|v| v == name) {
+                        clips[i] = shot.num_bullets_remaining.and_then(|n| n.try_into().ok());
+                    }
+                }
+                p.clip = clips[p.item as usize];
                 if prev.eye > 0. && p.tick - prev.tick == 1 {
+                    if p.defuse_since.is_some() && prev.defuse_since.is_some() {
+                        p.defuse_since = prev.defuse_since;
+                    }
                     p.eye = prev.eye + (p.eye - prev.eye).clamp(-2., 2.);
                     let speed=glam::Vec2::from(p.velocity).length();
                     // Integrate stride phase once, independent of render rate or seeks.
@@ -438,7 +486,8 @@ impl Demo {
                 continue;
             }
             let end = if planted {
-                next_round(*tick)
+                bomb[i+1..].iter().find(|b| matches!(b.1.as_str(), "defuse" | "exploded"))
+                    .map_or(i32::MAX, |b| b.0).min(next_round(*tick))
             } else {
                 bomb[i + 1..].iter().map(|b| b.0).next().unwrap_or(i32::MAX).min(next_round(*tick))
             };
@@ -559,6 +608,18 @@ mod tests {
         assert!(d.tracks.len() >= 10 && !d.kills.is_empty());
         assert!(d.rounds.windows(2).all(|rs| rs[0].start < rs[1].start));
         assert!(d.shots.windows(2).all(|ss| ss[0].0 <= ss[1].0));
+        assert_eq!(d.items[0], "");
+        assert!(d.tracks.iter().flat_map(|t| &t.poses).any(|p| p.clip.is_some_and(|n| n > 0)));
+        let mut paths = HashMap::new();
+        for &(tick, _, kind, id) in &d.flights {
+            if let Some((prev, earlier)) = paths.insert(id, (tick, kind)) {
+                assert_eq!(earlier, kind);
+                assert!(tick >= prev && tick - prev <= 64);
+            }
+        }
+        eprintln!("{} throws, {} input shots, {} plants, {} defuse attempts", paths.len(),
+            d.shots.len(), d.bomb.iter().filter(|e| e.1 == "finish_plant").count(),
+            d.tracks.iter().flat_map(|t| &t.poses).filter(|p| p.defuse_since == Some(p.tick)).count());
         for tr in &d.tracks {
             assert!(tr.poses.windows(2).all(|p| p[0].tick <= p[1].tick));
             assert!(tr.poses.iter().all(|p| (p.item as usize) < d.items.len()));

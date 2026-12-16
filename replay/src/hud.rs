@@ -136,7 +136,7 @@ fn clock(s: f32) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-/// Magazine sizes, for the ammo counter (the demo carries no clip value).
+/// Fallback before the first recorded shot of a magazine.
 fn mag(item: &str) -> Option<i32> {
     Some(match item {
         "ak47" | "m4a1" | "m4a4" | "aug" | "sg556" | "mp9" | "mac10" | "mp7" | "mp5sd" | "elite" => 30,
@@ -212,12 +212,12 @@ impl Viewer {
         // ---- Score bar: CT score | alive pips | timer | alive pips | T score
         let top = rect.center_top() + vec2(0., 8. * s);
         let (ct_score, t_score) = score(d, self.t);
-        let planted = d
+        let last_action = d
             .bomb
             .iter()
             .rev()
-            .find(|e| e.0 >= r.start && e.0 <= self.t as i32)
-            .filter(|e| e.1 == "finish_plant" || e.1 == "plant");
+            .find(|e| e.0 >= r.start && e.0 <= self.t as i32);
+        let planted = last_action.filter(|e| e.1 == "finish_plant" || e.1 == "plant");
         let timer = if self.t < r.live as f32 {
             clock((r.live as f32 - self.t) / d.hz)
         } else if self.t >= r.end as f32 {
@@ -259,6 +259,27 @@ impl Viewer {
             }
         }
 
+        let action = if planted.is_some() {
+            poses.iter().flatten().find_map(|q| {
+                let at = q.defuse_since?;
+                (q.hp > 0).then_some(("DEFUSING", at, if q.kit { 5. } else { 10. }, CT_TEXT))
+            })
+        } else {
+            last_action.filter(|e| e.1 == "start_plant").map(|e| ("PLANTING", e.0, 3.125, T_TEXT))
+        };
+        if let Some((label, at, duration, color)) = action {
+            let elapsed = (self.t - at as f32) / d.hz;
+            if (0.0..duration).contains(&elapsed) && self.t < r.end as f32 {
+                let panel = Rect::from_center_size(mid.center_bottom() + vec2(0., 33. * s), vec2(248., 44.) * s);
+                paint.rect_filled(panel, 2., PANEL);
+                let bar = Rect::from_min_size(panel.left_bottom() + vec2(10., -11.) * s, vec2(228., 5.) * s);
+                paint.rect_filled(bar, 0., Color::from_white_alpha(45));
+                paint.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * elapsed / duration, bar.height())), 0., color);
+                text(ui, panel.left_top() + vec2(10., 5.) * s, Align2::LEFT_TOP, label, 16. * s, color);
+                text(ui, panel.right_top() + vec2(-10., 5.) * s, Align2::RIGHT_TOP, format!("{:.1} s", duration - elapsed), 16. * s, Color::WHITE);
+            }
+        }
+
         // ---- Kill feed, top right
         for (i, k) in d
             .kills
@@ -285,7 +306,9 @@ impl Viewer {
             }
             let killer = paint.layout_no_wrap(who, f, col(k.killer));
             let gun = 18. * s;
-            let marks = [k.flash_assist, k.noscope, k.smoke, k.wallbang, k.head];
+            let blind = d.tracks.iter().find(|t| t.id == k.killer)
+                .and_then(|t| t.at(k.tick as f32)).is_some_and(|p| p.blinded);
+            let marks = [k.flash_assist, blind, k.noscope, k.smoke, k.wallbang, k.head];
             let icons_w = 80. * s + marks.iter().filter(|m| **m).count() as f32 * 26. * s;
             let w = victim.size().x + killer.size().x + icons_w + 30. * s;
             let row = Rect::from_min_size(pos2(right - w, y), vec2(w, h));
@@ -302,7 +325,7 @@ impl Viewer {
                 x += paint_icon(ui, icon("flashbang_assist").or_else(|| icon("hud/blind_kill")), pos2(x, cy), Align2::LEFT_CENTER, gun, Color::WHITE) + 6. * s;
             }
             x += paint_icon(ui, item_icon(&k.item), pos2(x, cy), Align2::LEFT_CENTER, gun, Color::WHITE) + 6. * s;
-            for (on, name) in [(k.noscope, "hud/noscope"), (k.smoke, "hud/smoke_kill"), (k.wallbang, "hud/penetrate"), (k.head, "hud/icon_headshot")] {
+            for (on, name) in [(blind, "hud/blind_kill"), (k.noscope, "hud/noscope"), (k.smoke, "hud/smoke_kill"), (k.wallbang, "hud/penetrate"), (k.head, "hud/icon_headshot")] {
                 if on {
                     x += paint_icon(ui, icon(name), pos2(x, cy), Align2::LEFT_CENTER, gun, Color::WHITE) + 6. * s;
                 }
@@ -396,12 +419,7 @@ impl Viewer {
         let ammo = Rect::from_min_size(rect.right_bottom() - vec2(200., 60.) * s, vec2(186. * s, 46. * s));
         paint.rect_filled(ammo, 2., PANEL);
         if let Some(size) = mag(item) {
-            let since = p.equipped_since.max(if p.reload_since >= 0 { p.reload_since + (2.5 * d.hz) as i32 } else { 0 });
-            let id = d.tracks[self.player].id;
-            let lo = d.shots.partition_point(|x| x.0 < since);
-            let hi = d.shots.partition_point(|x| x.0 <= self.t as i32);
-            let fired = d.shots[lo..hi.max(lo)].iter().filter(|x| x.1 == id).count() as i32;
-            let left = (size - fired).max(0);
+            let left = p.clip.map_or(size, i32::from);
             let c = if left * 5 <= size { LOW } else { Color::WHITE };
             text(ui, ammo.right_center() - vec2(14. * s, -1.), Align2::RIGHT_CENTER, left, 32. * s, c);
         }
