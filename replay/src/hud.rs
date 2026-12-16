@@ -386,7 +386,7 @@ impl Viewer {
         paint.rect_filled(board, 4., Color::from_rgba_premultiplied(8, 10, 14, 225));
         let (ct_score, t_score) = score(d, self.t);
         let row_h = 34. * s;
-        let cols = [24., 330., 420., 470., 520., 570., 640.].map(|x| board.left() + x * s);
+        let cols = [24., 310., 395., 440., 485., 530., 585., 650.].map(|x| board.left() + x * s);
         let mut y = board.top() + 20. * s;
         for ct in [true, false] {
             let col = if ct { CT } else { T };
@@ -396,7 +396,7 @@ impl Viewer {
             text(ui, head.left_center() + vec2(12. * s, 0.), Align2::LEFT_CENTER, if ct { "COUNTER-TERRORISTS" } else { "TERRORISTS" }, 18. * s, Color::WHITE);
             text(ui, head.right_center() - vec2(12. * s, 0.), Align2::RIGHT_CENTER, if ct { ct_score } else { t_score }, 28. * s, Color::WHITE);
             y += 48. * s;
-            for (label, x) in ["PLAYER", "MONEY", "K", "A", "D", "HS%", "EQUIPMENT"].iter().zip(cols) {
+            for (label, x) in ["PLAYER", "MONEY", "K", "A", "D", "ADR", "HS%", "EQUIPMENT"].iter().zip(cols) {
                 text(ui, pos2(x, y), Align2::LEFT_TOP, label, 12. * s, Color::from_white_alpha(130));
             }
             y += 20. * s;
@@ -430,8 +430,11 @@ impl Viewer {
                 text(ui, pos2(cols[2], c), Align2::LEFT_CENTER, k, 16. * s, dim);
                 text(ui, pos2(cols[3], c), Align2::LEFT_CENTER, a, 16. * s, dim);
                 text(ui, pos2(cols[4], c), Align2::LEFT_CENTER, dth, 16. * s, dim);
-                text(ui, pos2(cols[5], c), Align2::LEFT_CENTER, format!("{hs}%"), 15. * s, dim);
-                let mut x = cols[6];
+                let played = (d.round_at(self.t) + 1) as i32;
+                let dmg: i32 = d.hurts.iter().take_while(|h| h.0 <= tick).filter(|h| h.2 == t.id && h.1 != t.id).map(|h| h.3 as i32).sum();
+                text(ui, pos2(cols[5], c), Align2::LEFT_CENTER, dmg / played.max(1), 15. * s, dim);
+                text(ui, pos2(cols[6], c), Align2::LEFT_CENTER, format!("{hs}%"), 15. * s, dim);
+                let mut x = cols[7];
                 for item in [q.primary, q.secondary] {
                     let name = &d.items[item as usize];
                     if !name.is_empty() {

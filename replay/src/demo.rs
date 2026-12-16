@@ -137,6 +137,8 @@ pub struct Demo {
     /// Grenade flight samples: tick, position, kind (index into GRENADES), entity id.
     pub flights: Vec<(i32, [f32; 3], u8, i32)>,
     pub drops: Vec<Drop>,
+    /// Hits: tick, victim, attacker, health damage, headshot. Sorted by tick.
+    pub hurts: Vec<(i32, u64, u64, u8, bool)>,
 }
 // Convert each keyframe segment as it decodes. Keeping millions of full PlayerState
 // values (including inventory strings) until the last segment finishes is expensive.
@@ -208,7 +210,7 @@ impl Demo {
             use std::hash::{DefaultHasher, Hash, Hasher};
             let mut h = DefaultHasher::new();
             (path.canonicalize().ok(), meta.len(), meta.modified().ok()).hash(&mut h);
-            d.cache_dir().join(format!("v6-{:016x}.bin", h.finish()))
+            d.cache_dir().join(format!("v7-{:016x}.bin", h.finish()))
         });
         if let Some(file) = &cache
             && let Ok(raw) = fs::read(file)
@@ -267,6 +269,13 @@ impl Demo {
             .iter()
             .filter_map(|s| Some((s.tick, s.steamid?)))
             .collect();
+        let mut hurts: Vec<_> = events
+            .damages
+            .iter()
+            .filter(|h| h.tick >= first)
+            .filter_map(|h| Some((h.tick, h.victim_steamid?, h.attacker_steamid.unwrap_or_default(), h.dmg_health.clamp(0, 255) as u8, h.hitgroup == 1)))
+            .collect();
+        hurts.sort_by_key(|h| h.0);
         let flashes = events
             .blinds
             .iter()
@@ -448,6 +457,7 @@ impl Demo {
             bomb,
             flights,
             drops,
+            hurts,
         };
         eprintln!(
             "Decoded {} rounds, {} players, {} kills, {} effects in {:.2?}",

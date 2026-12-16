@@ -204,6 +204,19 @@ pub fn cues(d: &Demo) -> Vec<Cue> {
         out.push(Cue { tick: k.tick, events: hit, pos: p.eyes(), owner: 0 });
         out.push(Cue { tick: k.tick, events: vec!["Player.Death".into()], pos: p.eyes(), owner: k.victim });
     }
+    // Non-fatal hits: body thud or the helmet/head dink, heard from the victim.
+    for &(tick, victim, _, _, head) in &d.hurts {
+        if d.kills.iter().any(|k| k.tick == tick && k.victim == victim) {
+            continue;
+        }
+        let Some(p) = track(victim).and_then(|t| t.at(tick as f32)) else { continue };
+        let events = if head {
+            vec!["Player.DamageHeadShot.Onlooker".into(), "Player.DamageHeadShotArmor.Onlooker".into()]
+        } else {
+            vec!["Player.DamageBody.Onlooker".into(), "Player.DamageBodyArmor.Onlooker".into(), "Player.DeathBody.Onlooker".into()]
+        };
+        out.push(Cue { tick, events, pos: p.eyes(), owner: 0 });
+    }
     // Footsteps: running players step twice per stride cycle; walking and crouching are silent.
     for t in &d.tracks {
         for w in t.poses.windows(2) {

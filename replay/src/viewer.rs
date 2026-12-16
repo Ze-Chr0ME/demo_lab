@@ -183,6 +183,43 @@ impl Viewer {
             }
         }
     }
+    /// POV damage intensity in [0, 1], decaying over `secs`.
+    fn hurt(&self, secs: f32) -> f32 {
+        if self.free.is_some() {
+            return 0.;
+        }
+        let id = self.d.tracks[self.player].id;
+        let lo = self.d.hurts.partition_point(|h| (h.0 as f32) < self.t - secs * self.d.hz);
+        self.d.hurts[lo..]
+            .iter()
+            .take_while(|h| h.0 as f32 <= self.t)
+            .filter(|h| h.1 == id)
+            .map(|h| (h.3 as f32 / 60.).min(1.) * (1. - (self.t - h.0 as f32) / (secs * self.d.hz)))
+            .fold(0., f32::max)
+    }
+    /// View punch: own shots kick the view up and recover; hits shake it.
+    fn punch(&self, mut p: Pose) -> Pose {
+        if self.free.is_some() {
+            return p;
+        }
+        let id = self.d.tracks[self.player].id;
+        let hz = self.d.hz;
+        let lo = self.d.shots.partition_point(|s| (s.0 as f32) < self.t - hz * 0.4);
+        let kick: f32 = self.d.shots[lo..]
+            .iter()
+            .take_while(|s| s.0 as f32 <= self.t)
+            .filter(|s| s.1 == id)
+            .map(|s| 0.9 * (-(self.t - s.0 as f32) / hz * 14.).exp())
+            .sum();
+        p.pitch -= kick.min(3.5);
+        let shake = self.hurt(0.35);
+        if shake > 0. {
+            let w = self.t / hz * 47.;
+            p.pitch += shake * 2.2 * w.sin();
+            p.yaw += shake * 1.6 * (w * 1.37).cos();
+        }
+        p
+    }
     fn toggle_play(&mut self) {
         if self.t >= self.d.end() {
             self.t = self.d.rounds[0].live as f32;
@@ -530,6 +567,7 @@ H   Cinema   ·   F11   Fullscreen";
                     );
                     return;
                 };
+                let p = self.punch(p);
                 let forward = p.forward();
                 let eye = p.eyes();
                 let fov = if p.scoped { 40_f32 } else { 90_f32 };
@@ -591,6 +629,13 @@ H   Cinema   ·   F11   Fullscreen";
                         .unwrap_or(0);
                     if alpha > 0 {
                         paint.rect_filled(rect, 0., Color::from_white_alpha(alpha));
+                    }
+                    // Taking damage: red edges that fade over half a second.
+                    let hurt = self.hurt(0.5);
+                    if hurt > 0.01 {
+                        for (w, a) in [(rect.height() * 0.09, 0.55), (rect.height() * 0.04, 0.8)] {
+                            paint.rect_stroke(rect.shrink(w * 0.5), 0., Stroke::new(w, Color::from_rgba_unmultiplied(170, 10, 10, (hurt * a * 255.) as u8)));
+                        }
                     }
                     if p.scoped {
                         let radius = rect.height() * 0.49;
@@ -673,6 +718,7 @@ mod tests {
                 bomb: vec![],
                 flights: vec![],
                 drops: vec![],
+                hurts: vec![],
             },
             false,
         )
