@@ -17,7 +17,16 @@ struct Binding{
     inverse:Mat4, parent:Option<usize>, track:Option<usize>,
 }
 struct Mesh {first:i32,count:i32,bones:Vec<Binding>}
-pub struct Draw {pub first:i32,pub count:i32,pub matrices:Vec<[f32;16]>,pub view:bool}
+pub struct Draw {
+    pub first:i32,pub count:i32,pub matrices:Vec<[f32;16]>,pub view:bool,
+    center: Vec3,
+    radius: f32,
+}
+impl Draw {
+    pub fn visible(&self, planes: &[glam::Vec4; 6]) -> bool {
+        planes.iter().all(|plane| plane.dot(self.center.extend(1.)) >= -self.radius)
+    }
+}
 
 fn source([y,z,x]:[f32;3])->Vec3{Vec3::new(x,y,z)}
 impl Buffers{
@@ -70,7 +79,9 @@ impl Mesh{
             matrices.push(transform);
         }
         if matrices.is_empty(){matrices.push(base.to_cols_array())}
-        Draw{first:self.first,count:self.count,matrices,view}
+        // Animated bodies can fall a full body length away from the root.
+        let radius = if self.bones.len() > 48 { 128. } else { 72. };
+        Draw{first:self.first,count:self.count,matrices,view,center:base.w_axis.truncate(),radius}
     }
 }
 struct Agent{body:Mesh,hands:Mesh}
@@ -104,7 +115,7 @@ impl Actions{
             let name=prefixes.iter().find_map(|prefix|slots.iter().find(|s|s.rsplit('/').next().is_some_and(|s|s.starts_with(prefix)&&s.ends_with(".vnmclip"))));
             name.and_then(|s|Action::load(a,s,rig).map_err(|e|eprintln!("Skipping {s}: {e:#}")).ok())
         };
-        Ok(Self{idle:lookup(&["idle_"]),draw:lookup(&["draw_"]),reload:lookup(&["reload_"]),shoot:lookup(&["shoot1_","shoot_","light_miss1_","throw_overhand_"])})
+        Ok(Self{idle:lookup(&["idle_","idle1_"]),draw:lookup(&["draw_"]),reload:lookup(&["reload_"]),shoot:lookup(&["shoot1_","shoot_right1_","shoot_","light_miss1_","throw_overhand_"])})
     }
     fn current(&self,p:Pose,t:f32,hz:f32,shot:f32)->Option<(&Action,f32)>{
         self.reload.as_ref().and_then(|v|if p.reload_since>=0{v.active((t-p.reload_since as f32)/hz)}else{None})
@@ -139,14 +150,20 @@ fn variant(key:&str)->&str{
 fn key(name:&str,ct:bool)->&str{
     match name{
         "m4a1"=>"m4a4","glock"=>"glock18","incgrenade"=>"incendiary","knife_t"=>"knife_default_t",
-        s if s.starts_with("knife")||s=="bayonet"=>if ct{"knife_default_ct"}else{"knife_default_t"},
+        "knife"|"knife_ghost"=>if ct{"knife_default_ct"}else{"knife_default_t"},
+        "bayonet"=>"knife_bayonet","knife_m9_bayonet"=>"knife_m9",
+        "knife_survival_bowie"=>"knife_bowie","knife_gypsy_jackknife"=>"knife_navaja",
+        "knife_widowmaker"=>"knife_talon",
         s=>s,
     }
 }
 fn item_graph(group:&str,kind:&str,id:&str)->String{
     let suffix=match (group,id){
         (_,"c4")=>String::new(),
-        ("viewmodel","elites"|"revolver")|(_,"cz75a")=>format!("_gun_{}",id.trim_end_matches('a')),
+        ("viewmodel","elite")=>"_gun_elites".into(),
+        ("viewmodel","knife_butterfly"|"knife_karambit"|"knife_talon")=>format!("_{id}"),
+        (_,"knife_navaja")=>"_knife.vnmgraph+navajo".into(),
+        ("viewmodel","revolver")|(_,"cz75a")=>format!("_gun_{}",id.trim_end_matches('a')),
         _=>format!("_{kind}.vnmgraph+{}",variant(id))
     };
     format!("animation/graphs/{group}/{group}{suffix}.vnmgraph")
@@ -175,7 +192,7 @@ impl Assets{
             let id=folder.rsplit('/').next().unwrap();
             if !file.starts_with("weapon_") || (!file.ends_with(&format!("_{id}.vmdl_c")) && file!="weapon_incendiarygrenade.vmdl_c"){continue}
             let group=match folder{
-                "knife/knife_default_t"|"knife/knife_default_ct"=>"knife",
+                s if s.starts_with("knife/knife_")=>"knife",
                 s if s.starts_with("grenade/")=>"grenade",
                 s if !s.contains('/') && id!="healthshot"=>"gun",
                 _=>continue,
@@ -188,6 +205,17 @@ impl Assets{
                 let suffix=format!("/idle_{idle}.vnmclip");
                 if let Some(s)=base.iter().find(|s|s.ends_with(&suffix)){
                     third.idle=Some(Action::load(a,s,&world.rig)?);
+                }
+                // Gun subgraphs provide the draw and reload actions. The shared
+                // graph supplies shooting, with a matching full upper-body pose.
+                if group == "gun" && id != "c4" {
+                    let shot = match id { "elite" => "right1_elite", "cz75a" => "cz75", _ => idle };
+                    let suffix = format!("/shoot_{shot}.vnmclip");
+                    if let Some(s) = base.iter().find(|s| s.ends_with(&suffix))
+                        && let Ok(action) = Action::load(a, &format!("{s}+non_additive.vnmclip"), &world.rig)
+                    {
+                        third.shoot = Some(action);
+                    }
                 }
                 let secondary=first.idle.as_ref().and_then(|a|a.secondary.as_ref()).map(|(r,_)|r);
                 let b=a.pak.read(&a.src,entry)?;
@@ -224,7 +252,10 @@ impl Library{
             let first=Some(i)==pov;
             if p.hp==0 || (first && p.scoped) || (!first && eye.distance_squared(p.eyes())<144.){continue}
             let agent=&self.agents[p.ct as usize];
-            let item=self.items.get(key(&d.items[p.item as usize],p.ct));
+            let name=&d.items[p.item as usize];
+            let item=self.items.get(key(name,p.ct)).or_else(|| {
+                (name.starts_with("knife") || name == "bayonet").then(|| self.items.get(key("knife",p.ct))).flatten()
+            });
             let shot=d.shots[..recent].iter().rev().take_while(|s|s.0>=tick-2*d.hz as i32 && s.0>=p.equipped_since).find(|s|s.1==d.tracks[i].id).map_or(f32::INFINITY,|s|(t-s.0 as f32)/d.hz);
             let skel=if first{&self.view}else{&self.world};
             let action=item.and_then(|m|if first{&m.view}else{&m.world}.current(p,t,d.hz,shot));

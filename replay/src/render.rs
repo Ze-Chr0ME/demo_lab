@@ -717,7 +717,8 @@ impl Renderer {
                 g.uniform_matrix_4_f32_slice(Some(&self.skin.vp), false, &light.to_cols_array());
                 g.uniform_matrix_4_f32_slice(Some(&self.skin.model), false, &Mat4::IDENTITY.to_cols_array());
                 g.bind_vertex_array(Some(self.skin.vao));
-                for d in draws.iter().filter(|d| !d.view) {
+                let casters = planes(light);
+                for d in draws.iter().filter(|d| !d.view && d.visible(&casters)) {
                     g.uniform_matrix_4_f32_slice(Some(&self.skin.bones), false, bytemuck::cast_slice(&d.matrices));
                     g.draw_elements(gl::TRIANGLES, d.count, gl::UNSIGNED_INT, d.first * 4);
                 }
@@ -793,7 +794,7 @@ impl Renderer {
         }
     }
     fn draw(&self, g: &gl::Context, fbo: Option<gl::Framebuffer>, v: &View) {
-        let forward = (v.vp.inverse() * Vec4::new(0., 0., 1., 1.)).truncate();
+        let forward = v.vp.row(3).truncate();
         let ahead = (forward.truncate().normalize_or_zero() * 500.).extend(0.);
         let player_light = light_matrix(v.eye + ahead, 1300.);
         unsafe {
@@ -894,7 +895,7 @@ impl Renderer {
                     let (vp, model) = if pass { (v.hands, v.hands_model) } else { (v.vp, Mat4::IDENTITY) };
                     g.uniform_matrix_4_f32_slice(Some(&self.skin.vp), false, &vp.to_cols_array());
                     g.uniform_matrix_4_f32_slice(Some(&self.skin.model), false, &model.to_cols_array());
-                    for d in v.draws.iter().filter(|d| d.view == pass) {
+                    for d in v.draws.iter().filter(|d| d.view == pass && (pass || d.visible(&frustum))) {
                         g.uniform_matrix_4_f32_slice(Some(&self.skin.bones), false, bytemuck::cast_slice(&d.matrices));
                         g.draw_elements(gl::TRIANGLES, d.count, gl::UNSIGNED_INT, d.first * 4);
                     }
@@ -927,14 +928,22 @@ fn light_matrix(center: Vec3, r: f32) -> Mat4 {
     let view = Mat4::look_to_rh(center + SUN * 6000., -SUN, Vec3::Z);
     // Snap to whole texels so shadows don't shimmer as the camera moves.
     let texel = 2. * r / PLAYER_SIZE as f32;
-    let c = view.transform_point3(center);
-    let snap = Mat4::from_translation(Vec3::new(c.x - (c.x / texel).round() * texel, c.y - (c.y / texel).round() * texel, 0.));
+    // The light follows the camera. Snap a fixed world point, since the
+    // moving center is always at (0, 0) in this view.
+    let c = view.transform_point3(Vec3::ZERO);
+    let snap = Mat4::from_translation(Vec3::new((c.x / texel).round() * texel - c.x, (c.y / texel).round() * texel - c.y, 0.));
     Mat4::orthographic_rh_gl(-r, r, -r, r, 100., 12000.) * snap * view
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shadow_origin_moves_in_whole_texels() {
+        let m = light_matrix(Vec3::new(327.57, -1132.93, 82.4), 1300.);
+        let origin = m.transform_point3(Vec3::ZERO).truncate() * (PLAYER_SIZE as f32 * 0.5);
+        assert!(origin.abs_diff_eq(origin.round(), 0.001));
+    }
     #[test]
     fn frustum_retains_boundary_and_rejects_behind_camera() {
         let p = planes(Mat4::perspective_rh_gl(1.0, 1.5, 1.5, 11000.));
