@@ -510,7 +510,15 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                 } else {
                     self.d.tracks[self.player].at(self.t)
                 };
-                if std::env::var("DUST_BENCH_CHASE").is_ok_and(|v| v == "nade") && !self.d.flights.is_empty() {
+                if std::env::var("DUST_BENCH_CHASE").is_ok_and(|v| v == "fire")
+                    && let Some(e) = self.d.effects.iter().filter(|e| !e.smoke).cycle().nth(i / 90)
+                {
+                    self.t = e.start as f32 + (i % 90) as f32 * self.d.hz / 45.;
+                    self.free = Some(Pose {
+                        xyz: (Vec3::from(e.pos) + Vec3::new(-235., -104., 99.)).into(),
+                        yaw: 24., pitch: 16., ..Pose::default()
+                    });
+                } else if std::env::var("DUST_BENCH_CHASE").is_ok_and(|v| v == "nade") && !self.d.flights.is_empty() {
                     // Follow a grenade: pick a throw, step through its flight.
                     let f = &self.d.flights;
                     let s = &f[((i / 90) * 7919) % f.len()];
@@ -526,9 +534,9 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                         let at = if std::env::var_os("DUST_BENCH_LANDED").is_some() { path.last().unwrap().1 } else { k.1 };
                         let back = if std::env::var_os("DUST_BENCH_LANDED").is_some() { Vec3::new(-260., -110., 90.) } else { Vec3::new(-45., -20., 2.) };
                         c.xyz = (Vec3::from(at) + back - Vec3::Z * c.eye).into();
-                        if std::env::var_os("DUST_BENCH_LANDED").is_some() { c.pitch = 14.; }
                         c.yaw = 24.;
-                        c.pitch = 0.;
+                        c.pitch = if std::env::var_os("DUST_BENCH_LANDED").is_some() { 14. } else { 0. };
+                        c.scoped = false;
                         self.free = Some(c);
                     }
                 } else if std::env::var_os("DUST_BENCH_CHASE").is_some()

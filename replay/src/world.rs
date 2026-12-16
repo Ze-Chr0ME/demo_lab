@@ -37,6 +37,29 @@ pub struct World {
     pub sun: Lightmap,
     /// Dust II's sky: a BC6H cube map, level 0, six faces back to back (None if unreadable).
     pub sky: Option<Lightmap>,
+    pub flames: Option<Flames>,
+}
+
+pub struct Flames {
+    pub image: Lightmap,
+    pub frames: Vec<[f32; 4]>,
+}
+
+impl Flames {
+    fn load(a: &Archive) -> Result<Self> {
+        let effect = a.kv("particles/inferno_fx/molotov_child_flame01a.vpcf")?;
+        let renderer = array(&effect, "m_Renderers").first().context("Missing flame renderer")?;
+        let path = array(renderer, "m_vecTexturesInput").first()
+            .and_then(|v| v.get("m_hTexture")).and_then(Value::as_str)
+            .context("Missing flame texture")?;
+        let tex = a.texture(path)?;
+        let seq = tex.sheet().and_then(|s| s.sequences.first()).context("Missing flame sheet")?;
+        ensure!(!seq.frames.is_empty(), "Empty flame sequence");
+        let frames: Vec<_> = seq.frames.iter().map(|f| f.uncropped).collect();
+        let image = Lightmap { w: tex.width() as i32, h: tex.height() as i32, data: tex.to_rgba8()? };
+        eprintln!("Fire: {} frames from {path}", frames.len());
+        Ok(Self { image, frames })
+    }
 }
 #[derive(Debug)]
 pub struct Lighting {
@@ -633,6 +656,7 @@ impl World {
             now.elapsed()
         );
         Ok(Self {
+            flames: Flames::load(&a).map_err(|e| eprintln!("Using procedural flames: {e:#}")).ok(),
             models,
             surfaces,
             vertices,

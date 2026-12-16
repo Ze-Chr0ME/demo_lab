@@ -23,6 +23,7 @@ or set `CS2_GAME_DIR` to that folder.
 | 1 through 0 | Choose a player in dropdown order |
 | [ / ] | Previous or next living player |
 | Hold Tab | Scoreboard |
+| Shift + F2 | Show or hide playback controls while keeping the match HUD |
 | F | Toggle free camera at the current eye position |
 | Drag in free camera | Look around |
 | WASD, Q / E, Shift | Fly, descend / ascend, boost |
@@ -41,12 +42,17 @@ to rebuild after edits, run tests and measure performance.
 cargo build --locked --release
 cargo test --locked --release
 $env:DUST_TEST_DEMO = 'D:\Demos\dust2.dem'
+$env:CS2_GAME_DIR = 'D:\SteamLibrary\steamapps\common\Counter-Strike Global Offensive\game\csgo'
+$env:DUST_MUTE = '1'
 cargo test --locked --release -- --ignored
-.\target\release\dust-replay.exe --benchmark "$env:DUST_TEST_DEMO"
+.\target\release\dust-replay.exe --benchmark --window-pos '-1740,430' "$env:DUST_TEST_DEMO"
 ```
 
 The benchmark disables VSync, waits for GPU completion each frame, discards 90 warmup
 frames and measures the following 900 frames across several player perspectives.
+The example position is for a secondary display to the left of the primary. Adjust it for your desktop.
+The benchmark exercises the renderer and HUD. The ignored tests check demo parsing,
+animation sound markers and muted audio decoding separately.
 It prints load times, frame times and window dimensions to stderr. Interactive playback
 uses VSync and stops continuous rendering when paused.
 
@@ -59,15 +65,18 @@ positions. The viewer interpolates recorded position and eye angles between tick
 through the installed item catalog. Missing definitions use Phoenix for T or SAS for CT.
 The bodies, first-person sleeves and gloves are skinned on the GPU, driven by CS2's AnimGraph 2 locomotion graphs from demo velocity, stance,
 air time and aim pitch, with draw, reload and shoot layers timed from demo events. True view
-shows the first-person arms, gloves and viewmodel animations. Weapons are the game's models
-(no skins). Dead players play one of CS2's death clips and stay down until the round ends.
+shows the first-person arms, gloves and viewmodel animations. Weapons use the game's
+models, including knife variants and Dual Berettas, without skins. Dead players play one
+of CS2's death clips and stay down until the round ends.
 Dropped weapons and grenades, defuse kits from dead CTs and the dropped or planted C4 lie
 on the ground with their game models until picked up or the next round.
 
 **Grenades.** Projectiles fly with their game models, interpolated per tick. Smokes are
 raymarched volumes that sit on the ground and hide players. Molotovs and incendiaries burn
-with procedural flames over a growing area; HE grenades flash and leave smoke puffs; flashbangs
-burst, and a flashed POV whites out. Shots show muzzle flashes.
+with an animated flame sheet from the installed Molotov particle definition. The spread
+is approximate, with a procedural fallback if the texture is missing. HE grenades flash
+and leave smoke puffs. Flashbangs burst and a flashed POV whites out. Shots show muzzle
+flashes and tracers. View punch, damage shake and the scope mask are approximations.
 
 **Lighting.** The map combines baked irradiance and sun shadows with material normals
 and roughness. An ACES-like curve uses the global post-process white point and a fixed
@@ -75,22 +84,24 @@ exposure within the map's range. Distance fog uses the map's cubemap fog setting
 pass, rendered once, shades them, and a per-frame player depth pass casts their shadows
 onto the map. The sun comes from Dust II's `light_environment`.
 
-**HUD.** A CS2-style spectator HUD: score bar with alive pips and the round timer (a pulsing
-C4 when planted), health and armor, money, the spectated player's plate, an estimated ammo
-count (the demo has no clip value, so it counts shots since the last reload) and the weapon
-column, plus a kill feed with assists and the game's weapon, headshot, wallbang, noscope,
-through-smoke and flash-assist icons. Hold Tab for the scoreboard. Icons are the installed
-Panorama SVGs; text uses the game's bundled Noto Sans Bold, because Stratum2 ships encrypted.
+**HUD.** The score bar, player plate and Tab scoreboard share the game's offline replacement
+avatars. The viewer never requests Steam profile photos. The HUD shows health, armor, money,
+equipment, the round clock and plant or defuse progress. The radar shows positions, facing,
+deaths, the C4, smoke and fire. The ammo counter uses recorded post-shot magazine counts.
+Before the first shot and after a reload it assumes a full magazine, so partial pickups can
+read high. The kill feed uses Panorama icons for weapons, headshots, wallbangs, noscopes,
+through-smoke kills, blinded attackers and flash assists. Tab shows K/A/D, ADR, headshot
+percentage, money and equipment. Text uses the bundled Noto Sans Bold.
 
-**Audio.** Sounds are the game's own, resolved through `soundevents/*.vsndevts_c`: each
-weapon's fire (including distant variants), surface-specific footsteps and landings, deaths, headshot dinks, HE, flash and molotov
-detonations, bomb plant, defuse and explosion, and C4 beeps that speed up. Short Valve CS2 music cues mark round starts and results. World sounds play with
-distance falloff and stereo pan from the camera. Seeking stops playing sounds; above 2×
-playback is silent.
+**Audio.** The viewer resolves installed sound events for shots, distant variants, footsteps,
+jumps, landings, hits, deaths, grenade bounces and detonations, planting, defusing, explosions
+and accelerating C4 beeps. Draw and reload sounds follow markers in viewmodel clips.
+Short Valve CS2 music cues mark round starts and results. World sounds use distance falloff
+and stereo pan. Pausing pauses active sounds, seeking clears them and speeds above 2× mute playback.
 
-**Not reconstructed.** Client prediction, recoil and view punch, exact eye-height transitions,
-zoom levels, reverb and occlusion, impact decals, tracers,
-moving map objects and translucent overlays. Timers assume standard competitive settings.
+**Limitations.** The viewer omits client prediction, exact eye-height transitions,
+multiple zoom levels, audio reverb and occlusion, moving map objects and translucent
+overlays. Timers assume standard competitive settings.
 Older demos use the currently installed map layout.
 
 ## Test switches
@@ -102,7 +113,7 @@ These environment variables are for development:
 | `--window-pos X,Y` / `DUST_REPLAY_POS` | Place the window (e.g. on a second monitor) |
 | `DUST_CAPTURE=<dir>` | Benchmark: dump 3D frames as raw RGBA |
 | `DUST_CAPTURE_UI=<dir>` | Benchmark: dump whole-window screenshots, HUD included |
-| `DUST_BENCH_CHASE=1\|top\|victim\|nade` | Benchmark camera: behind the killer, above, at the body, following grenades |
+| `DUST_BENCH_CHASE=1\|top\|victim\|nade\|fire` | Benchmark behind the killer, overhead, at a body, following grenades or looking at fire |
 | `DUST_BENCH_LANDED=1` | With `nade`, hold on where the grenade lands |
 | `DUST_SCOREBOARD=1` | Always show the scoreboard |
 | `DUST_AUTOPLAY=1` | Start playing without taking focus |

@@ -270,16 +270,19 @@ void main(){
 }"#;
 const SPRITE_VERT: &str = r#"#version 330 core
 layout(location=0) in vec3 center;
-layout(location=1) in vec2 corner;
+layout(location=1) in vec4 cell;
 layout(location=2) in vec4 params; // size, kind, age, seed
 layout(location=3) in float alpha;
 uniform mat4 vp;
 uniform vec3 right;
 uniform vec3 up;
 out vec2 uv;
+out vec2 flame_uv;
 out vec4 p;
 out float a;
 void main(){
+    vec2 corner=vec2(gl_VertexID & 1,gl_VertexID >> 1)*2.-1.;
+    flame_uv=mix(cell.xy,cell.zw,vec2(0.5)+corner*vec2(0.5,-0.5));
     // Flames stand upright; glows and puffs face the camera.
     vec3 u=params.y<0.5?vec3(0,0,1):up;
     vec3 w=center+(right*corner.x+u*corner.y)*params.x;
@@ -288,6 +291,9 @@ void main(){
 }"#;
 const SPRITE_FRAG: &str = r#"#version 330 core
 in vec2 uv;
+in vec2 flame_uv;
+uniform sampler2D flames;
+uniform bool textured_fire;
 in vec4 p;
 in float a;
 out vec4 finalColor;
@@ -297,6 +303,12 @@ float noise(vec2 x){ vec2 i=floor(x),f=fract(x); f=f*f*(3.-2.*f);
 void main(){
     float kind=p.y, age=p.z, seed=p.w;
     if(kind<0.5){
+        if(textured_fire){
+            vec4 f=texture(flames,flame_uv);
+            float edge=1.-smoothstep(0.85,1.,max(abs(uv.x),abs(uv.y)));
+            finalColor=vec4(f.rgb*edge*a*1.18,edge*a*f.r*0.52);
+            return;
+        }
         // Flame: soft tongue licked upward by scrolling noise; hot core, orange body, dim tips.
         vec2 q=vec2(uv.x,uv.y*0.5+0.5);
         float n=noise(vec2(uv.x*2.5+seed,q.y*3.-age*6.))*0.55+noise(vec2(uv.x*6.-seed,q.y*7.-age*11.))*0.3+noise(vec2(uv.x*13.,q.y*14.-age*17.))*0.15;
@@ -326,9 +338,9 @@ void main(){
 }"#;
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct SpriteVertex {
+struct SpriteInstance {
     center: [f32; 3],
-    corner: [f32; 2],
+    cell: [f32; 4],
     params: [f32; 4],
     alpha: f32,
 }
@@ -342,6 +354,8 @@ pub struct Sprite {
     pub alpha: f32,
 }
 struct Sprites {
+    flames: Option<gl::Texture>,
+    frames: Vec<[f32; 4]>,
     program: gl::Program,
     vao: gl::VertexArray,
     buf: gl::Buffer,
@@ -647,14 +661,31 @@ impl Renderer {
                 g.bind_vertex_array(Some(vao));
                 let buf = g.create_buffer().map_err(anyhow::Error::msg)?;
                 g.bind_buffer(gl::ARRAY_BUFFER, Some(buf));
-                let stride = size_of::<SpriteVertex>() as i32;
-                for (i, n, off) in [(0, 3, 0), (1, 2, 12), (2, 4, 20), (3, 1, 36)] {
+                let stride = size_of::<SpriteInstance>() as i32;
+                for (i, n, off) in [(0, 3, 0), (1, 4, 12), (2, 4, 28), (3, 1, 44)] {
                     g.enable_vertex_attrib_array(i);
                     g.vertex_attrib_pointer_f32(i, n, gl::FLOAT, false, stride, off);
+                    g.vertex_attrib_divisor(i, 1);
                 }
                 g.bind_vertex_array(None);
                 let u = ["vp", "right", "up"].map(|n| g.get_uniform_location(program, n).unwrap());
-                Sprites { program, vao, buf, u }
+                g.use_program(Some(program));
+                g.uniform_1_i32(g.get_uniform_location(program, "flames").as_ref(), 6);
+                g.uniform_1_i32(g.get_uniform_location(program, "textured_fire").as_ref(), world.flames.is_some() as i32);
+                let (flames, frames) = if let Some(sheet) = world.flames {
+                    let tex = g.create_texture().map_err(anyhow::Error::msg)?;
+                    let image = sheet.image;
+                    g.active_texture(gl::TEXTURE6);
+                    g.bind_texture(gl::TEXTURE_2D, Some(tex));
+                    g.tex_image_2d(gl::TEXTURE_2D, 0, gl::RGBA8 as i32, image.w, image.h, 0, gl::RGBA, gl::UNSIGNED_BYTE, Some(&image.data));
+                    g.tex_parameter_i32(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, gl::LINEAR_MIPMAP_LINEAR as i32);
+                    g.tex_parameter_i32(gl::TEXTURE_2D, gl::TEXTURE_MAX_LEVEL, 3);
+                    g.generate_mipmap(gl::TEXTURE_2D);
+                    (Some(tex), sheet.frames)
+                } else {
+                    (None, vec![])
+                };
+                Sprites { program, vao, buf, u, flames, frames }
             };
             let shadow = |size: i32| -> Result<Shadow> {
                 let depth = g.create_texture().map_err(anyhow::Error::msg)?;
@@ -789,15 +820,19 @@ impl Renderer {
         let up = (at(0., 1.) - at(0., -1.)).normalize_or_zero();
         let mut order: Vec<_> = v.sprites.iter().collect();
         order.sort_by(|a, b| b.pos.distance_squared(v.eye).total_cmp(&a.pos.distance_squared(v.eye)));
-        let mut verts = Vec::with_capacity(order.len() * 6);
+        let mut verts = Vec::with_capacity(order.len());
+        let frames = &self.sprites.frames;
         for s in order {
-            for c in [[-1., -1.], [1., -1.], [1., 1.], [-1., -1.], [1., 1.], [-1., 1.]] {
-                verts.push(SpriteVertex { center: s.pos.into(), corner: c, params: [s.size, s.kind as f32, s.age, s.seed], alpha: s.alpha });
-            }
+            let cell = if s.kind == 0 && !frames.is_empty() {
+                frames[(s.age * 30.) as usize % frames.len()]
+            } else { [0.; 4] };
+            verts.push(SpriteInstance { center: s.pos.into(), cell, params: [s.size, s.kind as f32, s.age, s.seed], alpha: s.alpha });
         }
         unsafe {
             let s = &self.sprites;
             g.use_program(Some(s.program));
+            g.active_texture(gl::TEXTURE6);
+            g.bind_texture(gl::TEXTURE_2D, s.flames);
             g.bind_vertex_array(Some(s.vao));
             g.bind_buffer(gl::ARRAY_BUFFER, Some(s.buf));
             g.buffer_data_u8_slice(gl::ARRAY_BUFFER, bytemuck::cast_slice(&verts), gl::STREAM_DRAW);
@@ -808,7 +843,7 @@ impl Renderer {
             g.blend_func(gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
             g.depth_mask(false);
             g.disable(gl::CULL_FACE);
-            g.draw_arrays(gl::TRIANGLES, 0, verts.len() as i32);
+            g.draw_arrays_instanced(gl::TRIANGLE_STRIP, 0, 4, verts.len() as i32);
             g.depth_mask(true);
             g.disable(gl::BLEND);
         }
@@ -931,7 +966,7 @@ impl Renderer {
                 gl::STREAM_DRAW,
             );
             g.draw_arrays(gl::TRIANGLES, 0, v.dynamic.len() as i32);
-            if !v.draws.is_empty() {
+            if !v.draws.is_empty() || !v.sprites.is_empty() || !v.smokes.is_empty() {
                 g.use_program(Some(self.skin.program));
                 g.bind_vertex_array(Some(self.skin.vao));
                 g.enable(gl::CULL_FACE);
