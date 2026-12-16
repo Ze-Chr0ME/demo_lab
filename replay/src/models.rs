@@ -127,7 +127,12 @@ impl Action{
     }
 }
 #[derive(Default)]
-struct Actions {idle:Option<Action>,draw:Option<Action>,reload:Option<Action>,shoot:Option<Action>}
+/// Knives: `swing` is the second light attack (light_miss2), which CS2 alternates with
+/// `shoot`, and `stab` the heavy attack (right click, heavy_miss1).
+struct Actions {idle:Option<Action>,draw:Option<Action>,reload:Option<Action>,shoot:Option<Action>,swing:Option<Action>,stab:Option<Action>}
+/// The last attack: seconds since, and which (light, second light or heavy knife attack).
+#[derive(Clone,Copy)]
+enum Attack{Shot(f32),Swing(f32),Stab(f32)}
 impl Actions{
     fn load(a:&Archive,path:&str,rig:&Rig)->Result<Self>{
         let v=a.kv(path)?;
@@ -136,11 +141,12 @@ impl Actions{
             let name=prefixes.iter().find_map(|prefix|slots.iter().find(|s|s.rsplit('/').next().is_some_and(|s|s.starts_with(prefix)&&s.ends_with(".vnmclip"))));
             name.and_then(|s|Action::load(a,s,rig).map_err(|e|eprintln!("Skipping {s}: {e:#}")).ok())
         };
-        Ok(Self{idle:lookup(&["idle_","idle1_"]),draw:lookup(&["draw_"]),reload:lookup(&["reload_"]),shoot:lookup(&["shoot1_","shoot_right1_","shoot_","light_miss1_","throw_overhand_"])})
+        Ok(Self{idle:lookup(&["idle_","idle1_"]),draw:lookup(&["draw_"]),reload:lookup(&["reload_"]),shoot:lookup(&["shoot1_","shoot_right1_","shoot_","light_miss1_","throw_overhand_"]),swing:lookup(&["light_miss2_"]),stab:lookup(&["heavy_miss1_"])})
     }
-    fn current(&self,p:Pose,t:f32,hz:f32,shot:f32)->Option<(&Action,f32)>{
+    fn current(&self,p:Pose,t:f32,hz:f32,attack:Attack)->Option<(&Action,f32)>{
+        let (clip,age)=match attack{Attack::Shot(a)=>(None,a),Attack::Swing(a)=>(self.swing.as_ref(),a),Attack::Stab(a)=>(self.stab.as_ref(),a)};
         self.reload.as_ref().and_then(|v|if p.reload_since>=0{v.active((t-p.reload_since as f32)/hz)}else{None})
-        .or_else(||self.shoot.as_ref()?.active(shot))
+        .or_else(||clip.or(self.shoot.as_ref())?.active(age))
         .or_else(||self.draw.as_ref()?.active((t-p.equipped_since as f32)/hz))
         .or_else(||self.idle.as_ref().map(|a|(a,(t/hz/a.main.duration.max(0.001)).fract())))
     }
@@ -422,7 +428,20 @@ impl Library{
             let item=self.items.get(key(name,p.ct)).or_else(|| {
                 (name.starts_with("knife") || name == "bayonet").then(|| self.items.get(key("knife",p.ct))).flatten()
             });
-            let shot=d.shots[..recent].iter().rev().take_while(|s|s.0>=tick-2*d.hz as i32 && s.0>=p.equipped_since).find(|s|s.1==d.tracks[i].id).map_or(f32::INFINITY,|s|(t-s.0 as f32)/d.hz);
+            let id=d.tracks[i].id;
+            let recent_shot=d.shots[..recent].iter().rev().take_while(|s|s.0>=tick-2*d.hz as i32 && s.0>=p.equipped_since).find(|s|s.1==id).map(|s|s.0);
+            let stab=d.stabs[..d.stabs.partition_point(|s|s.0<=tick)].iter().rev().take_while(|s|s.0>=tick-2*d.hz as i32 && s.0>=p.equipped_since).find(|s|s.1==id).map(|s|s.0);
+            let age=|at:i32|(t-at as f32)/d.hz;
+            let shot=match (recent_shot,stab){
+                (_,Some(s)) if recent_shot.is_none_or(|r|s>r)=>Attack::Stab(age(s)),
+                (Some(r),_) if item.is_some_and(|m|m.view.swing.is_some())=>{
+                    // Knives alternate their two light swings from the deploy on.
+                    let n=d.shots[..recent].iter().rev().take_while(|s|s.0>=p.equipped_since).filter(|s|s.1==id).count();
+                    if n%2==0{Attack::Swing(age(r))}else{Attack::Shot(age(r))}
+                }
+                (Some(r),_)=>Attack::Shot(age(r)),
+                _=>Attack::Shot(f32::INFINITY),
+            };
             let skel=if first{&self.view}else{&self.world};
             let action=item.and_then(|m|if first{&m.view}else{&m.world}.current(p,t,d.hz,shot));
             let base;

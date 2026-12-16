@@ -1031,6 +1031,7 @@ mod tests {
                 kills: vec![],
                 effects: vec![],
                 shots: vec![],
+                stabs: vec![],
                 impacts: vec![],
                 decoys: vec![],
                 detonations: vec![],
