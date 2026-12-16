@@ -296,6 +296,11 @@ impl Viewer {
             return None;
         }
         let mut p = *last;
+        // The demo keeps recording the dead pawn's view angles: CS2's death cam turns with them.
+        if let Some(now) = track.at(self.t) {
+            p.yaw = now.yaw;
+            p.pitch = now.pitch;
+        }
         p.scoped = false;
         p.punch = None;
         p.fov = 90.;
