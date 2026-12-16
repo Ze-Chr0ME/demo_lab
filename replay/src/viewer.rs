@@ -1027,7 +1027,7 @@ mod tests {
     #[test]
     fn smoke_wake_and_blast_recover_on_seek() {
         let mut d = fixture().d;
-        d.effects.push(crate::demo::Effect { start: 100, end: 600, pos: [0.; 3], incendiary: false, smoke: true });
+        d.effects.push(crate::demo::Effect { start: 100, end: 600, pos: [0.; 3], incendiary: false, smoke: true, flames: vec![] });
         let center = Vec3::Z * 78.;
         d.flights.push((200, center.into(), 2, 1));
         d.detonations.push((250, center.into(), 2));
