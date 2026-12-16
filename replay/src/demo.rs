@@ -88,6 +88,16 @@ pub struct Kill {
     pub victim: u64,
     pub item: String,
     pub head: bool,
+    #[serde(default)]
+    pub assister: u64,
+    #[serde(default)]
+    pub flash_assist: bool,
+    #[serde(default)]
+    pub noscope: bool,
+    #[serde(default)]
+    pub wallbang: bool,
+    #[serde(default)]
+    pub smoke: bool,
 }
 #[derive(Serialize, Deserialize)]
 pub struct Effect {
@@ -198,7 +208,7 @@ impl Demo {
             use std::hash::{DefaultHasher, Hash, Hasher};
             let mut h = DefaultHasher::new();
             (path.canonicalize().ok(), meta.len(), meta.modified().ok()).hash(&mut h);
-            d.cache_dir().join(format!("v5-{:016x}.bin", h.finish()))
+            d.cache_dir().join(format!("v6-{:016x}.bin", h.finish()))
         });
         if let Some(file) = &cache
             && let Ok(raw) = fs::read(file)
@@ -245,6 +255,11 @@ impl Demo {
                 victim: k.victim_steamid.unwrap_or_default(),
                 item: k.weapon.clone(),
                 head: k.headshot,
+                assister: k.assister_steamid.unwrap_or_default(),
+                flash_assist: k.assist_flash,
+                noscope: k.noscope,
+                wallbang: k.penetrated > 0,
+                smoke: k.thrusmoke,
             })
             .collect();
         let shots = events

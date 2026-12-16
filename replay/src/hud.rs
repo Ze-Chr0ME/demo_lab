@@ -268,9 +268,14 @@ impl Viewer {
             let y = rect.top() + 70. * s + i as f32 * (h + 4. * s);
             let f = font(15. * s);
             let victim = paint.layout_no_wrap(d.name(k.victim).to_owned(), f.clone(), col(k.victim));
-            let killer = paint.layout_no_wrap(if k.killer == 0 || k.killer == k.victim { String::new() } else { d.name(k.killer).to_owned() }, f, col(k.killer));
+            let mut who = if k.killer == 0 || k.killer == k.victim { String::new() } else { d.name(k.killer).to_owned() };
+            if k.assister != 0 && k.assister != k.killer {
+                who = format!("{who} + {}", d.name(k.assister));
+            }
+            let killer = paint.layout_no_wrap(who, f, col(k.killer));
             let gun = 18. * s;
-            let icons_w = 80. * s + if k.head { 26. * s } else { 0. };
+            let marks = [k.flash_assist, k.noscope, k.smoke, k.wallbang, k.head];
+            let icons_w = 80. * s + marks.iter().filter(|m| **m).count() as f32 * 26. * s;
             let w = victim.size().x + killer.size().x + icons_w + 30. * s;
             let row = Rect::from_min_size(pos2(right - w, y), vec2(w, h));
             let pov = self.free.is_none() && d.tracks.get(self.player).is_some_and(|t| t.id == k.killer);
@@ -282,9 +287,14 @@ impl Viewer {
             let mut x = row.left() + 10. * s;
             paint.galley(pos2(x, cy - killer.size().y / 2.), killer.clone(), Color::WHITE);
             x += killer.size().x + 6. * s;
+            if k.flash_assist {
+                x += paint_icon(ui, icon("flashbang_assist").or_else(|| icon("hud/blind_kill")), pos2(x, cy), Align2::LEFT_CENTER, gun, Color::WHITE) + 6. * s;
+            }
             x += paint_icon(ui, item_icon(&k.item), pos2(x, cy), Align2::LEFT_CENTER, gun, Color::WHITE) + 6. * s;
-            if k.head {
-                x += paint_icon(ui, icon("hud/icon_headshot"), pos2(x, cy), Align2::LEFT_CENTER, gun, Color::WHITE) + 6. * s;
+            for (on, name) in [(k.noscope, "hud/noscope"), (k.smoke, "hud/smoke_kill"), (k.wallbang, "hud/penetrate"), (k.head, "hud/icon_headshot")] {
+                if on {
+                    x += paint_icon(ui, icon(name), pos2(x, cy), Align2::LEFT_CENTER, gun, Color::WHITE) + 6. * s;
+                }
             }
             paint.galley(pos2(row.right() - 10. * s - victim.size().x, cy - victim.size().y / 2.), victim, Color::WHITE);
             let _ = x;
@@ -376,7 +386,7 @@ impl Viewer {
         paint.rect_filled(board, 4., Color::from_rgba_premultiplied(8, 10, 14, 225));
         let (ct_score, t_score) = score(d, self.t);
         let row_h = 34. * s;
-        let cols = [24., 330., 420., 480., 540., 610.].map(|x| board.left() + x * s);
+        let cols = [24., 330., 420., 470., 520., 570., 640.].map(|x| board.left() + x * s);
         let mut y = board.top() + 20. * s;
         for ct in [true, false] {
             let col = if ct { CT } else { T };
@@ -386,15 +396,16 @@ impl Viewer {
             text(ui, head.left_center() + vec2(12. * s, 0.), Align2::LEFT_CENTER, if ct { "COUNTER-TERRORISTS" } else { "TERRORISTS" }, 18. * s, Color::WHITE);
             text(ui, head.right_center() - vec2(12. * s, 0.), Align2::RIGHT_CENTER, if ct { ct_score } else { t_score }, 28. * s, Color::WHITE);
             y += 48. * s;
-            for (label, x) in ["PLAYER", "MONEY", "K", "D", "HS%", "EQUIPMENT"].iter().zip(cols) {
+            for (label, x) in ["PLAYER", "MONEY", "K", "A", "D", "HS%", "EQUIPMENT"].iter().zip(cols) {
                 text(ui, pos2(x, y), Align2::LEFT_TOP, label, 12. * s, Color::from_white_alpha(130));
             }
             y += 20. * s;
             let mut team: Vec<_> = d.tracks.iter().zip(poses).filter(|(_, q)| q.is_some_and(|q| q.ct == ct)).collect();
             let stats = |id: u64| {
                 let ks = d.kills.iter().take_while(|k| k.tick <= tick);
-                let (mut k, mut dth, mut hs) = (0, 0, 0);
+                let (mut k, mut dth, mut hs, mut a) = (0, 0, 0, 0);
                 for x in ks {
+                    a += (x.assister == id) as i32;
                     if x.killer == id && x.victim != id {
                         k += 1;
                         hs += x.head as i32;
@@ -403,12 +414,12 @@ impl Viewer {
                         dth += 1;
                     }
                 }
-                (k, dth, if k > 0 { hs * 100 / k } else { 0 })
+                (k, dth, if k > 0 { hs * 100 / k } else { 0 }, a)
             };
             team.sort_by_key(|(t, _)| std::cmp::Reverse(stats(t.id).0));
             for (t, q) in team {
                 let q = q.unwrap();
-                let (k, dth, hs) = stats(t.id);
+                let (k, dth, hs, a) = stats(t.id);
                 let row = Rect::from_min_size(pos2(board.left() + 12. * s, y), vec2(board.width() - 24. * s, row_h - 3. * s));
                 let me = self.free.is_none() && d.tracks[self.player].id == t.id;
                 paint.rect_filled(row, 2., if me { col.gamma_multiply(0.35) } else { Color::from_white_alpha(8) });
@@ -417,9 +428,10 @@ impl Viewer {
                 text(ui, pos2(cols[0], c), Align2::LEFT_CENTER, &t.name, 16. * s, if q.hp == 0 { dim } else { txt });
                 text(ui, pos2(cols[1], c), Align2::LEFT_CENTER, format!("${}", q.money), 15. * s, MONEY);
                 text(ui, pos2(cols[2], c), Align2::LEFT_CENTER, k, 16. * s, dim);
-                text(ui, pos2(cols[3], c), Align2::LEFT_CENTER, dth, 16. * s, dim);
-                text(ui, pos2(cols[4], c), Align2::LEFT_CENTER, format!("{hs}%"), 15. * s, dim);
-                let mut x = cols[5];
+                text(ui, pos2(cols[3], c), Align2::LEFT_CENTER, a, 16. * s, dim);
+                text(ui, pos2(cols[4], c), Align2::LEFT_CENTER, dth, 16. * s, dim);
+                text(ui, pos2(cols[5], c), Align2::LEFT_CENTER, format!("{hs}%"), 15. * s, dim);
+                let mut x = cols[6];
                 for item in [q.primary, q.secondary] {
                     let name = &d.items[item as usize];
                     if !name.is_empty() {
