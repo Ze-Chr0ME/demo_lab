@@ -8,13 +8,15 @@ use eframe::egui::{
     pos2, vec2,
 };
 use glam::{Mat4, Vec3};
+#[path = "hud.rs"]
+mod hud;
+pub use hud::init as init_hud;
 use std::{sync::Arc, time::Instant};
 
 pub const ACCENT: Color = Color::from_rgb(99, 228, 203);
 const CT: Color = Color::from_rgb(119, 193, 255);
 const T: Color = Color::from_rgb(255, 185, 101);
 const MUTED: Color = Color::from_rgb(150, 166, 186);
-const DARK: Color = Color::from_rgba_premultiplied(10, 15, 22, 222);
 fn team(ct: bool) -> Color {
     if ct { CT } else { T }
 }
@@ -38,6 +40,7 @@ pub struct Viewer {
     rate: f32,
     bench: Option<Vec<f32>>,
     cues: Vec<crate::sound::Cue>,
+    hud_ready: bool,
 }
 impl Viewer {
     pub fn new(d: Demo, bench: bool) -> Self {
@@ -49,6 +52,7 @@ impl Viewer {
             .unwrap_or_default();
         let cues = if bench { vec![] } else { crate::sound::cues(&d) };
         Self {
+            hud_ready: false,
             cues,
             d,
             t,
@@ -115,12 +119,12 @@ impl Viewer {
         if key(Key::F) {
             self.toggle_free()
         }
-        if key(Key::Tab) {
-            self.switch(if ctx.input(|i| i.modifiers.shift) {
-                -1
-            } else {
-                1
-            })
+        // Tab is held for the scoreboard, as in CS2; brackets cycle living players.
+        if key(Key::CloseBracket) {
+            self.switch(1)
+        }
+        if key(Key::OpenBracket) {
+            self.switch(-1)
         }
         for (i, k) in [
             Key::Num1,
@@ -343,7 +347,7 @@ impl Viewer {
         );
         const SHORTCUTS: &str = "Space   Play / pause
 ← →   Seek 5 s   ·   Shift for one tick
-↑ ↓   Round   ·   Tab   Next alive
+↑ ↓   Round   ·   [ ]   Prev / next alive   ·   Tab   Scoreboard
 1–0   Player   ·   F   Free camera
 Click a gold mark to watch a kill
 H   Cinema   ·   F11   Fullscreen";
@@ -373,6 +377,26 @@ H   Cinema   ·   F11   Fullscreen";
         });
     }
     pub fn ui(&mut self, ctx: &egui::Context, renderer: &Arc<Renderer>) -> bool {
+        hud::setup(ctx, &mut self.hud_ready);
+        // Debug: DUST_CAPTURE_UI=<dir> saves whole-window screenshots (HUD included) in benchmark mode.
+        if let (Some(dir), Some(n)) = (std::env::var_os("DUST_CAPTURE_UI"), self.bench.as_ref().map(Vec::len)) {
+            if n % 90 == 60 {
+                ctx.send_viewport_cmd(ViewportCommand::Screenshot);
+            }
+            ctx.input(|i| {
+                for e in &i.events {
+                    if let egui::Event::Screenshot { image, .. } = e {
+                        let mut out = Vec::with_capacity(image.pixels.len() * 4 + 8);
+                        out.extend((image.size[0] as u32).to_le_bytes());
+                        out.extend((image.size[1] as u32).to_le_bytes());
+                        for px in &image.pixels {
+                            out.extend(px.to_array());
+                        }
+                        let _ = std::fs::write(std::path::Path::new(&dir).join(format!("ui{n}.rgba")), out);
+                    }
+                }
+            });
+        }
         let dt = self.last.elapsed().as_secs_f32();
         self.last = Instant::now();
         if dt > 0. && dt < 0.1 {
@@ -499,7 +523,7 @@ H   Cinema   ·   F11   Fullscreen";
                     ui.painter().text(
                         rect.center(),
                         Align2::CENTER_CENTER,
-                        "No view at this tick   ·   Tab to switch player",
+                        "No view at this tick   ·   ] to switch player",
                         FontId::proportional(17.),
                         Color::WHITE,
                     );
@@ -595,111 +619,16 @@ H   Cinema   ·   F11   Fullscreen";
                     }
                 }
                 if !self.clean {
-                    self.hud(ui, rect, p, &poses)
+                    self.hud(ui, rect, p, &poses);
+                    if ctx.input(|i| i.key_down(Key::Tab)) || std::env::var_os("DUST_SCOREBOARD").is_some() {
+                        self.scoreboard(ui, rect, &poses)
+                    }
                 }
             });
         if self.playing || self.bench.is_some() {
             ctx.request_repaint()
         }
         open
-    }
-    fn hud(&self, ui: &egui::Ui, rect: Rect, p: Pose, poses: &[Option<Pose>]) {
-        let paint = ui.painter();
-        let badge = |at: egui::Pos2, align: Align2, text: String, color: Color| {
-            let galley = paint.layout_no_wrap(text, FontId::proportional(15.), color);
-            let r = align.anchor_size(at, galley.size() + vec2(24., 14.));
-            paint.rect_filled(r, 5., DARK);
-            paint.galley(r.min + vec2(12., 7.), galley, color);
-        };
-        let ri = self.d.round_at(self.t);
-        let r = &self.d.rounds[ri];
-        let time = if self.t < r.live as f32 {
-            format!("Freeze  {}", clock((r.live as f32 - self.t) / self.d.hz))
-        } else if self.t >= r.end as f32 {
-            format!("{} win", if r.ct { "CT" } else { "T" })
-        } else if let Some((tick, event, _)) = self
-            .d
-            .bomb
-            .iter()
-            .rev()
-            .find(|e| e.0 >= r.start && e.0 <= self.t as i32)
-            && event == "finish_plant"
-        {
-            format!(
-                "Planted  {}",
-                clock(40. - (self.t - *tick as f32) / self.d.hz)
-            )
-        } else {
-            clock(115. - (self.t - r.live as f32) / self.d.hz)
-        };
-        let alive = |ct| {
-            poses
-                .iter()
-                .flatten()
-                .filter(|p| p.hp > 0 && p.ct == ct)
-                .count()
-        };
-        badge(
-            rect.center_top() + vec2(0., 16.),
-            Align2::CENTER_TOP,
-            format!(
-                "CT  {}      /      {}      /      {}  T",
-                alive(true),
-                time,
-                alive(false)
-            ),
-            Color::WHITE,
-        );
-        if self.free.is_some() {
-            badge(
-                rect.left_bottom() + vec2(16., -16.),
-                Align2::LEFT_BOTTOM,
-                "FREE   /   Drag to look    WASD move    Q/E height    Shift boost".into(),
-                ACCENT,
-            )
-        } else {
-            let item = &self.d.items[p.item as usize];
-            let tag = if p.hp == 0 {
-                "   /   DEAD"
-            } else if p.bomb {
-                "   /   C4"
-            } else {
-                ""
-            };
-            badge(
-                rect.left_bottom() + vec2(16., -16.),
-                Align2::LEFT_BOTTOM,
-                format!(
-                    "{}    /    {} HP    {} ARM    /    {}{}",
-                    self.d.tracks[self.player].name, p.hp, p.armor, item, tag
-                ),
-                team(p.ct),
-            );
-        }
-        for (i, k) in self
-            .d
-            .kills
-            .iter()
-            .rev()
-            .filter(|k| {
-                k.tick >= r.start && (0.0..5.).contains(&((self.t - k.tick as f32) / self.d.hz))
-            })
-            .take(4)
-            .enumerate()
-        {
-            badge(
-                rect.right_top() + vec2(-16., 16. + i as f32 * 36.),
-                Align2::RIGHT_TOP,
-                format!(
-                    "{}   ·   {}{}   ›   {}",
-                    self.d.name(k.killer),
-                    k.item,
-                    if k.head { "  HS" } else { "" },
-                    self.d.name(k.victim)
-                ),
-                Color::WHITE,
-            );
-        }
     }
 }
 
@@ -786,10 +715,10 @@ mod tests {
         assert_eq!(v.free.unwrap().eyes(), Vec3::Z * 64.);
         press(&mut v, Key::W, false);
         assert!(v.free.unwrap().pos().x > 0.);
-        press(&mut v, Key::Tab, false);
+        press(&mut v, Key::CloseBracket, false);
         assert!(v.free.is_none());
         assert_eq!(v.player, 2);
-        press(&mut v, Key::Tab, true);
+        press(&mut v, Key::OpenBracket, false);
         assert_eq!(v.player, 0);
     }
     #[test]

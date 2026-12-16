@@ -23,6 +23,13 @@ pub struct Pose {
     pub bomb: bool,
     pub kit: bool,
     pub item: u16,
+    pub helmet: bool,
+    pub money: u16,
+    /// Primary and secondary weapon, indexes into `Demo::items` (0 = none / "").
+    pub primary: u16,
+    pub secondary: u16,
+    /// Grenades carried: molotov/incendiary, smoke, HE, flash, decoy.
+    pub nades: [u8; 5],
 }
 impl Pose {
     pub fn pos(self) -> Vec3 {
@@ -142,15 +149,15 @@ impl Extend<PlayerState> for Segment {
             {
                 continue;
             }
-            let item = r.active_weapon.unwrap_or("");
-            let item = self
-                .items
-                .iter()
-                .position(|v| *v == item)
-                .unwrap_or_else(|| {
+            let mut index = |item: Option<&'static str>| {
+                let item = item.unwrap_or("");
+                self.items.iter().position(|v| *v == item).unwrap_or_else(|| {
                     self.items.push(item);
                     self.items.len() - 1
-                });
+                }) as u16
+            };
+            let item = index(r.active_weapon);
+            let (primary, secondary) = (index(r.primary_weapon), index(r.secondary_weapon));
             let (_, poses) = self
                 .players
                 .entry(id)
@@ -172,7 +179,12 @@ impl Extend<PlayerState> for Segment {
                 scoped: r.is_scoped,
                 bomb: r.has_bomb,
                 kit: r.has_defuser,
-                item: item as u16,
+                helmet: r.has_helmet,
+                money: r.money.clamp(0, 65535) as u16,
+                primary,
+                secondary,
+                nades: [r.fire_grenades, r.smoke_grenades, r.he_grenades, r.flashbangs, r.decoy_grenades].map(|n| n.clamp(0, 255) as u8),
+                item,
             });
         }
     }
@@ -186,7 +198,7 @@ impl Demo {
             use std::hash::{DefaultHasher, Hash, Hasher};
             let mut h = DefaultHasher::new();
             (path.canonicalize().ok(), meta.len(), meta.modified().ok()).hash(&mut h);
-            d.cache_dir().join(format!("v4-{:016x}.bin", h.finish()))
+            d.cache_dir().join(format!("v5-{:016x}.bin", h.finish()))
         });
         if let Some(file) = &cache
             && let Ok(raw) = fs::read(file)
@@ -304,7 +316,9 @@ impl Demo {
                 .collect();
             for (id, (name, mut rows)) in segment.players {
                 for p in &mut rows {
-                    p.item = remap[p.item as usize]
+                    p.item = remap[p.item as usize];
+                    p.primary = remap[p.primary as usize];
+                    p.secondary = remap[p.secondary as usize];
                 }
                 players
                     .entry(id)

@@ -96,6 +96,7 @@ impl App {
                         if need_map {
                             {
                                 sound::init(dir.clone());
+                                viewer::init_hud(dir.clone());
                                 World::load(&dir)
                             }
                                 .context("Reading the local Dust II map")
