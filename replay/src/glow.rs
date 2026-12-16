@@ -13,16 +13,16 @@ in vec3 texcoord;
 in vec3 n;
 in vec3 world;
 uniform sampler2DArray tiles;
-uniform sampler2D mask;
+uniform sampler2D depth;
 uniform int mode;
 uniform vec3 color;
 uniform ivec2 origin;
 out vec4 o;
 void main(){
     if(texcoord.z<0. && texture(tiles,vec3(texcoord.xy,-1.-texcoord.z)).a<0.44) discard;
-    if(mode==0){ o=vec4(color,gl_FragCoord.z); return; }
+    if(mode==0){ o=vec4(color,1.); return; }
     // Only the nearest player surface: a body never darkens itself.
-    if(gl_FragCoord.z>texelFetch(mask,ivec2(gl_FragCoord.xy)-origin,0).a+1e-6) discard;
+    if(gl_FragCoord.z>texelFetch(depth,ivec2(gl_FragCoord.xy)-origin,0).r+1e-6) discard;
     o=vec4(vec3(0.64),1.);
 }"#;
 const QUAD: &str = r#"#version 330 core
@@ -62,7 +62,8 @@ void main(){
 
 struct Targets {
     size: (i32, i32),
-    mask: (gl::Framebuffer, gl::Texture, gl::Renderbuffer),
+    /// Team color and depth of the nearest player surface per pixel.
+    mask: (gl::Framebuffer, gl::Texture, gl::Texture),
     half: [(gl::Framebuffer, gl::Texture); 2],
 }
 pub struct Glow {
@@ -108,7 +109,7 @@ impl Glow {
             let models = link(g, skin_vert, FRAG)?;
             g.use_program(Some(models));
             g.uniform_1_i32(g.get_uniform_location(models, "tiles").as_ref(), 0);
-            g.uniform_1_i32(g.get_uniform_location(models, "mask").as_ref(), 7);
+            g.uniform_1_i32(g.get_uniform_location(models, "depth").as_ref(), 7);
             g.uniform_matrix_4_f32_slice(g.get_uniform_location(models, "model").as_ref(), false, &Mat4::IDENTITY.to_cols_array());
             let down = link(g, QUAD, DOWN)?;
             g.use_program(Some(down));
@@ -149,11 +150,14 @@ impl Glow {
                 g.framebuffer_texture_2d(gl::FRAMEBUFFER, gl::COLOR_ATTACHMENT0, gl::TEXTURE_2D, Some(t), 0);
                 (f, t)
             };
-            let (fbo, color) = texture(w, h, gl::RGBA32F, gl::NEAREST);
-            let depth = g.create_renderbuffer().unwrap();
-            g.bind_renderbuffer(gl::RENDERBUFFER, Some(depth));
-            g.renderbuffer_storage(gl::RENDERBUFFER, gl::DEPTH_COMPONENT24, w, h);
-            g.framebuffer_renderbuffer(gl::FRAMEBUFFER, gl::DEPTH_ATTACHMENT, gl::RENDERBUFFER, Some(depth));
+            let (fbo, color) = texture(w, h, gl::RGBA8, gl::NEAREST);
+            let depth = g.create_texture().unwrap();
+            g.bind_texture(gl::TEXTURE_2D, Some(depth));
+            g.tex_image_2d(gl::TEXTURE_2D, 0, gl::DEPTH_COMPONENT24 as i32, w, h, 0, gl::DEPTH_COMPONENT, gl::UNSIGNED_INT, None);
+            for (k, v) in [(gl::TEXTURE_MIN_FILTER, gl::NEAREST), (gl::TEXTURE_MAG_FILTER, gl::NEAREST)] {
+                g.tex_parameter_i32(gl::TEXTURE_2D, k, v as i32);
+            }
+            g.framebuffer_texture_2d(gl::FRAMEBUFFER, gl::DEPTH_ATTACHMENT, gl::TEXTURE_2D, Some(depth), 0);
             let (hw, hh) = ((w + 1) / 2, (h + 1) / 2);
             Targets {
                 size: (w, h),
@@ -183,7 +187,7 @@ impl Glow {
                 let t = guard.take().unwrap();
                 g.delete_framebuffer(t.mask.0);
                 g.delete_texture(t.mask.1);
-                g.delete_renderbuffer(t.mask.2);
+                g.delete_texture(t.mask.2);
                 for (f, tex) in t.half {
                     g.delete_framebuffer(f);
                     g.delete_texture(tex);
@@ -218,7 +222,7 @@ impl Glow {
             g.bind_framebuffer(gl::FRAMEBUFFER, fbo);
             g.viewport(x, y, w, h);
             g.active_texture(gl::TEXTURE7);
-            g.bind_texture(gl::TEXTURE_2D, Some(t.mask.1));
+            g.bind_texture(gl::TEXTURE_2D, Some(t.mask.2));
             g.depth_func(gl::GREATER);
             g.depth_mask(false);
             g.enable(gl::BLEND);
@@ -227,11 +231,31 @@ impl Glow {
             g.depth_func(gl::LESS);
             g.disable(gl::DEPTH_TEST);
             g.disable(gl::BLEND);
+            // Only the players' screen bounds, padded past the blur reach, need the glow passes.
+            let Some([x0, y0, x1, y1]) = bounds(vp, draws, w, h) else {
+                g.enable(gl::DEPTH_TEST);
+                g.depth_mask(true);
+                if scissor {
+                    g.enable(gl::SCISSOR_TEST);
+                }
+                g.active_texture(gl::TEXTURE0);
+                return;
+            };
+            let mut restore = [0i32; 4];
+            g.get_parameter_i32_slice(gl::SCISSOR_BOX, &mut restore);
             // 3. Half-resolution coverage, blurred horizontally then vertically.
             g.bind_vertex_array(Some(self.empty));
             let (hw, hh) = ((w + 1) / 2, (h + 1) / 2);
             g.viewport(0, 0, hw, hh);
+            g.clear_color(0., 0., 0., 0.);
+            for (f, _) in &t.half {
+                g.bind_framebuffer(gl::FRAMEBUFFER, Some(*f));
+                g.clear(gl::COLOR_BUFFER_BIT);
+            }
+            g.enable(gl::SCISSOR_TEST);
+            g.scissor(x0 / 2, y0 / 2, (x1 - x0) / 2 + 1, (y1 - y0) / 2 + 1);
             g.bind_framebuffer(gl::FRAMEBUFFER, Some(t.half[0].0));
+            g.bind_texture(gl::TEXTURE_2D, Some(t.mask.1));
             g.use_program(Some(self.down));
             g.draw_arrays(gl::TRIANGLES, 0, 3);
             g.use_program(Some(self.blur));
@@ -244,9 +268,7 @@ impl Glow {
             // 4. Glow outside the silhouettes, over the scene and through walls.
             g.bind_framebuffer(gl::FRAMEBUFFER, fbo);
             g.viewport(x, y, w, h);
-            if scissor {
-                g.enable(gl::SCISSOR_TEST);
-            }
+            g.scissor(x + x0, y + y0, x1 - x0, y1 - y0);
             g.bind_texture(gl::TEXTURE_2D, Some(t.half[0].1));
             g.active_texture(gl::TEXTURE8);
             g.bind_texture(gl::TEXTURE_2D, Some(t.mask.1));
@@ -257,11 +279,36 @@ impl Glow {
             g.blend_func(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
             g.draw_arrays(gl::TRIANGLES, 0, 3);
             g.disable(gl::BLEND);
+            g.scissor(restore[0], restore[1], restore[2], restore[3]);
+            if !scissor {
+                g.disable(gl::SCISSOR_TEST);
+            }
             g.enable(gl::DEPTH_TEST);
             g.depth_mask(true);
             g.active_texture(gl::TEXTURE0);
         }
     }
+}
+
+/// Pixel bounds [x0, y0, x1, y1] of the glowing players' bounding spheres in a w x h view,
+/// padded by 64 px (the blur reaches 24 px past a silhouette).
+fn bounds(vp: Mat4, draws: &[Draw], w: i32, h: i32) -> Option<[i32; 4]> {
+    let (sx, sy) = (vp.row(0).truncate().length(), vp.row(1).truncate().length());
+    let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for d in draws.iter().filter(|d| d.glow.is_some()) {
+        let (center, radius) = d.sphere();
+        let c = vp * center.extend(1.);
+        if c.w <= radius + 1. {
+            b = [-1., -1., 1., 1.];
+            break;
+        }
+        let (rx, ry) = (radius * sx / c.w, radius * sy / c.w);
+        let (x, y) = (c.x / c.w, c.y / c.w);
+        b = [b[0].min(x - rx), b[1].min(y - ry), b[2].max(x + rx), b[3].max(y + ry)];
+    }
+    let px = |v: f32, n: i32, pad: f32| ((v.clamp(-1., 1.) * 0.5 + 0.5) * n as f32 + pad).clamp(0., n as f32) as i32;
+    let r = [px(b[0], w, -64.), px(b[1], h, -64.), px(b[2], w, 64.), px(b[3], h, 64.)];
+    (b[0] <= b[2] && r[0] < r[2] && r[1] < r[3]).then_some(r)
 }
 
 #[cfg(test)]

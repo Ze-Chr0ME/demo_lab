@@ -25,6 +25,9 @@ pub struct Draw {
     radius: f32,
 }
 impl Draw {
+    pub fn sphere(&self) -> (Vec3, f32) {
+        (self.center, self.radius)
+    }
     pub fn visible(&self, planes: &[glam::Vec4; 6]) -> bool {
         planes.iter().all(|plane| plane.dot(self.center.extend(1.)) >= -self.radius)
     }
