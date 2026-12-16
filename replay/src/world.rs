@@ -1,3 +1,4 @@
+mod cache;
 use anyhow::{Context, Result, ensure};
 use glam::{Mat4, Vec3, Vec4};
 use heatel::{
@@ -571,6 +572,42 @@ impl Geometry {
     }
 }
 impl World {
+    fn decode_mesh(a: &Archive, data: impl Fn(&str) -> Result<Value>) -> Result<cache::Mesh> {
+        let world = data("vwrld_c")?;
+        let scale = world
+            .get("m_worldLightingInfo")
+            .and_then(|v| array(v, "m_vLightmapUvScale").first())
+            .and_then(Value::as_f64)
+            .unwrap_or(1.) as f32;
+        let placements = placements(&data("vwnod_c")?);
+        let mut geometry = Geometry::default();
+        let mut materials = HashMap::new();
+        let mut textures = vec![];
+        for (name, instances) in placements {
+            let bytes = a.read(&name).with_context(|| name.clone())?;
+            let model = Model::read(&Resource::parse(&bytes)?)?;
+            for mesh in &model.meshes {
+                for draw in &mesh.primitives {
+                    let path = &draw.material;
+                    if !materials.contains_key(path) {
+                        let mat = surface(a, path, &mut textures, true).unwrap_or_else(|e| {
+                            eprintln!("{path}: {e}");
+                            None
+                        });
+                        materials.insert(path.clone(), mat);
+                    }
+                }
+            }
+            geometry.add(&model, &instances, &materials, scale);
+        }
+        let steps = std::mem::take(&mut geometry.steps);
+        let names = std::mem::take(&mut geometry.names);
+        let (vertices, indices, batches) = geometry.finish();
+        ensure!(!indices.is_empty(), "No textured Dust II geometry decoded");
+        let details: std::collections::HashSet<_> = materials.values().flatten()
+            .filter(|s| s.detail >= 0.).map(|s| s.detail as usize).collect();
+        Ok(cache::Mesh { vertices, indices, batches, steps, names, textures, details })
+    }
     pub fn load(dir: &Path) -> Result<Self> {
         let now = Instant::now();
         let src = DirSource::new(dir);
@@ -589,45 +626,34 @@ impl World {
                 .data()
                 .context("Missing world data")??)
         };
-        let world = data("vwrld_c")?;
-        let scale = world
-            .get("m_worldLightingInfo")
-            .and_then(|v| array(v, "m_vLightmapUvScale").first())
-            .and_then(Value::as_f64)
-            .unwrap_or(1.) as f32;
-        let placements = placements(&data("vwnod_c")?);
-        let mut geometry = Geometry::default();
-        let mut materials = HashMap::new();
-        let mut textures = vec![];
-        for (name, instances) in placements {
-            let bytes = a.read(&name).with_context(|| name.clone())?;
-            let model = Model::read(&Resource::parse(&bytes)?)?;
-            for mesh in &model.meshes {
-                for draw in &mesh.primitives {
-                    let path = &draw.material;
-                    if !materials.contains_key(path) {
-                        let mat = surface(&a, path, &mut textures, true).unwrap_or_else(|e| {
-                            eprintln!("{path}: {e}");
-                            None
-                        });
-                        materials.insert(path.clone(), mat);
-                    }
-                }
+        let cache = cache::Cache::new(dir);
+        let (mesh, save) = match cache.as_ref().and_then(|c| c.read().ok()) {
+            Some(m) => {
+                eprintln!("Map geometry cache loaded in {:.2?}", now.elapsed());
+                (m, false)
             }
-            geometry.add(&model, &instances, &materials, scale);
-        }
-        let steps = std::mem::take(&mut geometry.steps);
-        let names = std::mem::take(&mut geometry.names);
-        let (vertices, indices, batches) = geometry.finish();
-        let surfaces = crate::surfaces::Surfaces::build(&vertices,&indices,steps,names);
-        ensure!(!indices.is_empty(), "No textured Dust II geometry decoded");
+            None => (Self::decode_mesh(&a, &data)?, true),
+        };
+        // Build the surface index independently of the models. On first load
+        // overlap compression with both and avoid cloning the large buffers.
+        let mut textures = mesh.textures.clone();
+        let ((surfaces, models), ()) = rayon::join(
+            || rayon::join(
+                || crate::surfaces::Surfaces::build(&mesh.vertices, &mesh.indices, mesh.steps.clone(), mesh.names.clone()),
+                || crate::models::Assets::load(&a, &mut textures),
+            ),
+            || {
+                if save && let Some(cache) = cache && let Err(e) = cache.write(&mesh) {
+                    eprintln!("Map cache unavailable: {e:#}");
+                }
+            },
+        );
+        let models = models?;
+        let cache::Mesh { vertices, indices, batches, details, .. } = mesh;
         let indirect = a.light("irradiance", PixelFormat::Bc6h)?;
         let sun = a.light("direct_light_shadows", PixelFormat::Bc7)?;
         let lighting = Lighting::read(&a, data("vents_c").ok().as_ref());
-        let details: std::collections::HashSet<_> = materials.values().flatten()
-            .filter(|s| s.detail >= 0.).map(|s| s.detail as usize).collect();
         eprintln!("{lighting:?}, {} normal maps", details.len());
-        let models=crate::models::Assets::load(&a,&mut textures)?;
         let sky = a
             .kv("materials/skybox/sky_de_dust2.vmat")
             .ok()

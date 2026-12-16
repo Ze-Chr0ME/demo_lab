@@ -121,6 +121,7 @@ These environment variables are for development:
 | `DUST_AUTOPLAY=1` | Start playing without taking focus |
 | `DUST_MUTE=1`, `DUST_AUDIO_LOG=1` | Decode sounds silently, log each cue |
 
-The viewer stores decoded match data, including player names and IDs, in
-`%LOCALAPPDATA%\DustReplay\cache` on Windows. You can delete this cache with the
-viewer closed. Files are rebuilt on demand. Game assets stay in the local installation.
+On Windows, `%LOCALAPPDATA%\DustReplay\cache` stores decoded match data, including
+player names and IDs. It also holds one compressed cache of the processed Dust II
+geometry (about 101 MiB). The viewer rebuilds it when the map or package index changes.
+You can delete the cache with the viewer closed. The installed game files stay in place.
