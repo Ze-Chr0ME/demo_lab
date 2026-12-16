@@ -281,6 +281,14 @@ fn spread(age: f32) -> f32 {
     160. * (1. - (1. - x).powi(2)) + 28. * (1. - (-t * 0.6).exp())
 }
 
+// In the street clip the rim recedes before the dense core separates
+// into wisps. Both phases end about 54 ticks before smokegrenade_expired.
+fn envelope(age: f32, left: f32) -> (f32, f32) {
+    let remaining = (left - 0.85).max(0.);
+    let recession = 59. * (1. - (remaining / 1.85).min(1.));
+    ((spread(age) - recession).max(0.), (remaining / 0.8).min(1.))
+}
+
 pub fn frame(d: &Demo, clouds: &[Cloud], t: f32) -> Vec<Volume> {
     clouds
         .iter()
@@ -288,7 +296,8 @@ pub fn frame(d: &Demo, clouds: &[Cloud], t: f32) -> Vec<Volume> {
             let e = &d.effects[cloud.effect];
             let age = (t - e.start as f32) / d.hz;
             let left = (e.end as f32 - t) / d.hz;
-            if age <= 0.6 || left <= 0.85 {
+            let (spread, fade) = envelope(age, left);
+            if spread <= 0. || fade <= 0. {
                 return None;
             }
             let center = Vec3::from(e.pos) + OFFSET;
@@ -340,10 +349,8 @@ pub fn frame(d: &Demo, clouds: &[Cloud], t: f32) -> Vec<Volume> {
                 center,
                 field: cloud.field.clone(),
                 age,
-                spread: spread(age),
-                // CS2 thins the cloud out over the last ~1.6 s and it is gone about
-                // 0.9 s before the demo expires it.
-                fade: ((left - 0.85) / 0.8).min(1.),
+                spread,
+                fade,
                 seed: (e.start % 97) as f32 * 0.127,
                 ct: cloud.ct,
                 holes,
@@ -475,6 +482,17 @@ mod tests {
         assert_eq!(rg.len(), 2 * N);
         assert_eq!(&rg[2 * index(SOURCE)..][..2], &[0, 0]);
         assert_eq!(rg[2 * index(SOURCE + IVec3::Z * 8) + 1], 255);
+    }
+
+    #[test]
+    fn rim_recedes_before_the_core_thins() {
+        let full = envelope(19., 3.);
+        let rim = envelope(20., 2.);
+        let wisps = envelope(21., 1.);
+        assert!(full.0 > rim.0 && rim.0 > wisps.0);
+        assert_eq!(rim.1, 1.);
+        assert!(wisps.1 > 0. && wisps.1 < rim.1);
+        assert_eq!(envelope(22., 0.85).1, 0.);
     }
 
     #[test]

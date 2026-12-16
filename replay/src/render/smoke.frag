@@ -74,7 +74,7 @@ void main(){
     float jitter=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
     float t=start+stepLen*jitter;
     vec3 phase=vec3(params.w,params.w*.71,-age*motion.x*.012);
-    float growth=clamp(spread/180.,0.,1.);
+    float growth=min(1.,max(spread/180.,age*.5));
     float tint=(1.-team)*(1.-smoothstep(8.,16.,age));
     for(int i=0;i<122 && t<stop && T>.02;i++){
         vec3 p=ro+rd*t;
@@ -98,10 +98,16 @@ void main(){
         // extinction, so it cannot produce detached spikes around the rim.
         float skirt=1.-smoothstep(-10.,75.,p.z);
         float offset=growth*(skirt*24.-9.)+n*10.+coarse*6.;
-        float shape=edge+clamp(offset,-23.,26.)-55.*(1.-fade);
+        float shape=edge+clamp(offset,-23.,26.);
         float z=p.z+48.;
         float d=smoothstep(-14.,19.,shape)*smoothstep(-2.,20.,spread-z);
-        d*=mix(.45,1.3,clamp(.52+n,0.,1.))*fade*fade;
+        d*=mix(.45,1.3,clamp(.52+n,0.,1.))*fade*mix(.68,1.,fade);
+        // Dissipate tenuous pockets near the crown first. The remaining
+        // lobes stay dense enough to read as separate wisps at ground level.
+        if(fade<1.){
+            float erosion=1.04-3.3*fade+.008*p.z;
+            d*=smoothstep(erosion-.45,erosion+.4,n*1.2);
+        }
         d*=gaps(p+center,n);
         if(d>0.001){
             float k=exp2(-lighting.w*.225*d*stepLen);
