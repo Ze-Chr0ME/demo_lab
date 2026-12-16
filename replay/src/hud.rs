@@ -351,7 +351,7 @@ impl Viewer {
         self.round_banner(&l, cx);
         // Money, bottom left.
         let col = hud_color(p.ct);
-        l.text_shadow(Face::Bold, 21., &format!("{} $", p.money), 79., 864., Align2::LEFT_CENTER, col, 0.4);
+        l.text_shadow(Face::Wide, 21., &format!("{} $", p.money), 76., 864., Align2::LEFT_CENTER, col, 0.4);
         if p.hp > 0 {
             self.status_bar(&l, cx, p, info);
             self.weapon_column(&l, p, info);
@@ -383,11 +383,11 @@ impl Viewer {
             let pulse = 0.75 + 0.25 * ((self.t - b.0 as f32) / d.hz * std::f32::consts::TAU / 0.8).sin();
             l.icon("hud/teamcounter/teamcounter_bomb-planted", cx, 17.5, Align2::CENTER_CENTER, 22., alpha(Color::from_rgb(184, 0, 0), pulse));
         } else {
-            l.text(Face::Bold, 14., &timer, cx, 17.5, Align2::CENTER_CENTER, Color::WHITE);
+            l.text(Face::Wide, 14., &timer, cx, 17.5, Align2::CENTER_CENTER, Color::WHITE);
         }
         let alive = |ct: bool| poses.iter().flatten().filter(|q| q.ct == ct && q.hp > 0).count();
         for (ct, x, sc, col) in [(true, cx - 17., ct_score, CT_SCORE), (false, cx + 17., t_score, T_SCORE)] {
-            l.text(Face::Bold, 14., &sc.to_string(), x, 47., Align2::CENTER_CENTER, col);
+            l.text(Face::Wide, 14., &sc.to_string(), x, 47., Align2::CENTER_CENTER, col);
             l.text(Face::Medium, 7., &alive(ct).to_string(), x + 3., 68.5, Align2::LEFT_CENTER, col);
             // Alive pawn icon: head and shoulders.
             let p = l.ui.painter();
@@ -417,42 +417,73 @@ impl Viewer {
         let alive = q.hp > 0;
         let me = self.free.is_none() && slot == self.player;
         let color = player_color(info, id);
-        let w = 46.;
-        // Equipment column background, or the spectated player's colour.
+        let w = 47.;
+        // Equipment column background. The spectated player's column is their colour
+        // (.AvatarL_BG) under a #555 to black gradient faded by a top/bottom mask; fitted on
+        // CS2 frames as (y, share of the player colour, opacity) stops.
+        let pc = color.unwrap_or(hud_color(q.ct));
+        let round = egui::Rounding { nw: 0., ne: 0., sw: 8. * l.k, se: 8. * l.k };
         if me && alive {
-            let c = color.unwrap_or(hud_color(q.ct));
-            let r = l.rect(x, 4., x + w, 162.);
-            ui.painter().rect_filled(r, egui::Rounding { nw: 0., ne: 0., sw: 8. * l.k, se: 8. * l.k }, alpha(c, 0.85));
-        } else {
-            l.vgrad(x, 4., x + w, 100., Color::from_black_alpha(130), Color::from_black_alpha(110));
+            let stops: [(f32, f32, f32, f32); 7] =
+                [(62., 0.15, 85., 0.8), (76., 0.2, 75., 0.77), (100., 0.3, 60., 0.67), (124., 0.5, 30., 0.6), (142., 0.85, 20., 0.66), (154., 0.97, 0., 0.76), (162., 1., 0., 0.7)];
+            let shade = |&(_, t, g, a): &(f32, f32, f32, f32)| {
+                let m = |c: u8| (c as f32 * t + g * (1. - t)).round() as u8;
+                Color::from_rgba_unmultiplied(m(pc.r()), m(pc.g()), m(pc.b()), (a * 255.) as u8)
+            };
+            for s in stops.windows(2) {
+                if s[1].0 < 162. {
+                    l.vgrad(x, s[0].0, x + w, s[1].0, shade(&s[0]), shade(&s[1]));
+                } else {
+                    let r = l.rect(x, s[0].0, x + w, s[1].0);
+                    ui.painter().rect_filled(r, round, shade(&s[0]));
+                }
+            }
+        } else if me {
+            ui.painter().rect_filled(l.rect(x, 16., x + w, 143.), round, alpha(pc, 0.4));
+        } else if alive {
+            l.vgrad(x, 16., x + w, 100., Color::from_black_alpha(130), Color::from_black_alpha(110));
             l.vgrad(x, 100., x + w, 160., Color::from_black_alpha(110), Color::TRANSPARENT);
         }
-        // Name.
-        l.fill(x, 4., x + w, 16., Color::from_black_alpha(204));
+        // Name on its #000000cc strip (the spectated player's colour shows through).
+        let strip = if me && alive {
+            let m = |c: u8| (c as f32 * 0.58) as u8;
+            Color::from_rgba_unmultiplied(m(pc.r()), m(pc.g()), m(pc.b()), 206)
+        } else {
+            Color::from_black_alpha(140)
+        };
+        l.fill(x, 4., x + w, 16., strip);
         let mut name = self.d.tracks[slot].name.clone();
         let wash = if q.ct { CT_NAME } else { T_NAME };
-        while name.chars().count() > 3 && l.width(Face::Light, 7.5, &name) > w - 1. {
+        while name.chars().count() > 3 && l.width(Face::Light, 8.5, &name) > w - 1. {
             name.pop();
             while name.ends_with(['.', ' ']) {
                 name.pop();
             }
             name = name.trim_end_matches('…').to_owned() + "…";
             name = name.replacen("……", "…", 1);
-            if l.width(Face::Light, 7.5, &name) <= w - 1. {
+            if l.width(Face::Light, 8.5, &name) <= w - 1. {
                 break;
             }
             name.pop();
         }
-        l.text(Face::Light, 7.5, &name, x + w / 2., 10.2, Align2::CENTER_CENTER, if alive { wash } else { alpha(wash, 0.6) });
+        l.text(Face::Light, 8.5, &name, x + w / 2., 10.5, Align2::CENTER_CENTER, wash);
         // Avatar with the player's colour as border.
         let face = l.rect(x, 16., x + w, 61.);
-        let tint = if alive { Color::WHITE } else { Color::from_white_alpha(45) };
+        let tint = if alive { Color::WHITE } else { Color::from_white_alpha(14) };
         if let Some(tex) = self.textures.avatar(id, slot) {
             let inner = face.shrink(2. * l.k);
             ui.painter().image(tex.id(), inner, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), tint);
         }
-        let border = if alive { color.unwrap_or(hud_color(q.ct)) } else { Color::from_black_alpha(255) };
-        ui.painter().rect_stroke(face.shrink(1. * l.k), 0., Stroke::new(2. * l.k, border));
+        if alive {
+            let border = color.unwrap_or(hud_color(q.ct));
+            ui.painter().rect_stroke(face.shrink(1. * l.k), 0., Stroke::new(2. * l.k, border));
+            // Bomb carrier badge (.AvatarL__C4: 16 px, x -3, y -5, rgb(255, 255, 95) with a shadow).
+            if q.bomb {
+                let at = |o: f32| l.p(x + w - 2.5 + o, 56.8 + o);
+                fit_icon(ui, item_icon("c4"), at(1.), Align2::RIGHT_BOTTOM, vec2(13.3, 13.3) * l.k, Color::from_black_alpha(200));
+                fit_icon(ui, item_icon("c4"), at(0.), Align2::RIGHT_BOTTOM, vec2(13.3, 13.3) * l.k, Color::from_rgb(255, 255, 95));
+            }
+        }
         // Health: white bar over a red gradient, number in black.
         if alive {
             let (hx0, hx1) = (x + 2., x + w - 2.);
@@ -468,22 +499,26 @@ impl Viewer {
             l.icon(name, kx, 81.5, Align2::CENTER_CENTER, 8.5, if alive { Color::WHITE } else { Color::from_gray(221) });
         }
         let dim = if alive { Color::WHITE } else { Color::from_white_alpha(110) };
-        l.text_shadow(Face::Bold, 7.6, &format!("{} $", q.money), x + w / 2., 96.6, Align2::CENTER_CENTER, dim, 0.5);
+        // Money: the amount and "$" with a 6 px gap, centred.
+        let amount = q.money.to_string();
+        let total = l.width(Face::Wide, 7.4, &amount) + 5. + l.width(Face::Wide, 7.4, "$");
+        let mx = x + w / 2. - total / 2.;
+        l.text_shadow(Face::Wide, 7.4, &amount, mx, 97., Align2::LEFT_CENTER, dim, 0.5);
+        l.text_shadow(Face::Wide, 7.4, "$", mx + total, 97., Align2::RIGHT_CENTER, dim, 0.5);
         if !alive {
             return;
         }
         // Main weapon, grenades, then armor and kit/bomb.
         let main = [q.primary, q.secondary].into_iter().map(|i| self.d.items[i as usize].as_str()).find(|s| !s.is_empty());
         if let Some(item) = main {
-            l.item(item, x + w / 2., 111., Align2::CENTER_CENTER, vec2(40., 13.), Color::WHITE);
+            l.item(item, x + w / 2., 113., Align2::CENTER_CENTER, vec2(33., 13.8), Color::WHITE);
         }
+        // Grenades flow right to left in 13.5 px (1080p) slots.
         let nades = grenades(&q);
-        let widths: Vec<f32> = nades.iter().map(|_| 8.).collect();
-        let total: f32 = widths.iter().sum::<f32>() + 2. * widths.len().saturating_sub(1) as f32;
-        let mut nx = x + w / 2. - total / 2.;
-        for n in nades {
-            l.item(n, nx + 4., 129.5, Align2::CENTER_CENTER, vec2(8., 11.), Color::WHITE);
-            nx += 10.;
+        let slot_w = 11.25;
+        let nx = x + w / 2. + nades.len() as f32 * slot_w / 2.;
+        for (i, n) in nades.into_iter().enumerate() {
+            l.item(n, nx - (i as f32 + 0.5) * slot_w, 131., Align2::CENTER_CENTER, vec2(slot_w, 13.3), Color::WHITE);
         }
         let mut gear: Vec<(&str, Color)> = Vec::new();
         if q.armor > 0 {
@@ -493,12 +528,12 @@ impl Viewer {
             gear.push(("defuser", Color::WHITE));
         }
         if q.bomb {
-            gear.push(("c4", Color::from_rgb(255, 255, 95)));
+            gear.push(("c4", Color::WHITE));
         }
         let gx0 = x + w / 2. - (gear.len() as f32 * 11. - 1.) / 2.;
         for (i, (name, c)) in gear.into_iter().enumerate() {
             let src = if name.starts_with("hud/") { icon(name) } else { item_icon(name) };
-            fit_icon(l.ui, src, l.p(gx0 + i as f32 * 11. + 5., 148.), Align2::CENTER_CENTER, vec2(10., 10.) * l.k, c);
+            fit_icon(l.ui, src, l.p(gx0 + i as f32 * 11. + 5., 147.), Align2::CENTER_CENTER, vec2(10., 14.) * l.k, c);
         }
     }
 
@@ -514,25 +549,17 @@ impl Viewer {
         l.fill(x1 - 1.6, 828., x1, 886., col);
         // Health with its underline, armor shield to the left.
         let hp = p.hp.to_string();
-        let hr = l.text(Face::Bold, 21., &hp, cx - 197., 855.5, Align2::RIGHT_CENTER, col);
+        let hr = l.text(Face::Wide, 22.5, &hp, cx - 193., 857., Align2::RIGHT_CENTER, col);
         let hw = hr.width() / l.k;
-        l.fill(cx - 197. - hw, 873., cx - 197., 876., col);
+        // The underline spans the digits' ink, not the padded text box.
+        l.fill(cx - 193. - hw + 3., 873.5, cx - 197., 876.5, col);
         if p.armor > 0 {
-            let sx = cx - 197. - hw - 22.;
-            let r = l.rect(sx - 15., 840., sx + 15., 873.);
-            l.ui.painter().image(
-                self.textures.images.get("hud/healtharmor/icon-shield").map_or(egui::TextureId::default(), |t| t.id()),
-                r,
-                Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
-                if self.textures.images.contains_key("hud/healtharmor/icon-shield") { col } else { Color::TRANSPARENT },
-            );
-            if p.helmet {
-                l.icon("hud/armor_helmet", sx, 846., Align2::CENTER_CENTER, 9., col);
-            }
-            l.text(Face::Bold, 8., &p.armor.to_string(), sx, 859., Align2::CENTER_CENTER, col);
+            let sx = cx - 193. - hw - 22.;
+            l.icon(if p.helmet { "hud/armor_helmet" } else { "hud/armor" }, sx, 857., Align2::CENTER_CENTER, 38., col);
+            l.text(Face::Bold, 8., &p.armor.to_string(), sx, 861., Align2::CENTER_CENTER, col);
         }
         // Name, avatar.
-        l.text(Face::Medium, 9., &track.name, cx - 163., 856.5, Align2::LEFT_CENTER, col);
+        l.text(Face::Medium, 9., &track.name, cx - 179., 856.5, Align2::LEFT_CENTER, col);
         if let Some(tex) = self.textures.avatar(track.id, self.player) {
             let c = l.p(cx, 857.);
             let rad = 25. * l.k;
@@ -555,25 +582,25 @@ impl Viewer {
         let skin = sample.and_then(|s| lang()?.skin(s.paint));
         let name = lang().map_or_else(|| item.to_uppercase(), |g| g.weapon(item, def));
         if skin.is_some() {
-            l.text(Face::Medium, 8., &name, cx + 180., 850., Align2::RIGHT_CENTER, Color::from_gray(220));
+            l.text(Face::Medium, 9.5, &name, cx + 180., 849.5, Align2::RIGHT_CENTER, Color::from_gray(220));
         } else {
-            l.text(Face::Medium, 8., &name, cx + 180., 856.5, Align2::RIGHT_CENTER, Color::from_gray(220));
+            l.text(Face::Medium, 9.5, &name, cx + 180., 856.5, Align2::RIGHT_CENTER, Color::from_gray(220));
         }
         if let Some((skin, c)) = skin {
-            l.text(Face::Medium, 8., skin, cx + 180., 865.5, Align2::RIGHT_CENTER, c);
+            l.text(Face::Medium, 9., skin, cx + 180., 865., Align2::RIGHT_CENTER, c);
         }
         // Ammo: magazine, underline, reserve magazines.
         let clip = sample.filter(|s| s.def > 0 && s.clip >= 0).map(|s| s.clip as i32)
             .or_else(|| mag(item).map(|size| p.clip.map_or(size, i32::from)));
         if let Some(clip) = clip.filter(|_| mag(item).is_some()) {
-            l.text(Face::Bold, 21., &clip.to_string(), cx + 220., 855.5, Align2::CENTER_CENTER, col);
-            l.hgrad(cx + 185., 872., cx + 218., 873., alpha(col, 0.2), col);
-            l.hgrad(cx + 218., 872., cx + 251., 873., col, alpha(col, 0.2));
+            l.text(Face::Wide, 22.5, &clip.to_string(), cx + 222.5, 857., Align2::CENTER_CENTER, col);
+            l.hgrad(cx + 196., 873., cx + 205., 874., alpha(col, 0.5), col);
+            l.fill(cx + 205., 873., cx + 236., 874., col);
+            l.hgrad(cx + 236., 873., cx + 245., 874., col, alpha(col, 0.5));
             if let Some(res) = sample.map(|s| s.reserve).filter(|r| *r >= 0) {
-                let rr = l.text(Face::Bold, 14., &res.to_string(), cx + 265., 857., Align2::LEFT_CENTER, col);
-                let rx = rr.right() / 1. ;
-                let rx = (rx - l.r.min.x) / l.k + 1.;
-                l.icon("hud/ammo_reserve_magazine", rx, 856., Align2::LEFT_CENTER, 15., col);
+                let rr = l.text(Face::Wide, 17., &res.to_string(), cx + 262., 856., Align2::LEFT_CENTER, col);
+                let rx = (rr.right() - l.r.min.x) / l.k + 2.;
+                l.icon("hud/ammo_reserve_magazine", rx, 855.5, Align2::LEFT_CENTER, 15., col);
             }
         }
     }
@@ -581,18 +608,12 @@ impl Viewer {
     /// Right edge: owned weapons by slot with the active one highlighted, grenades below.
     fn weapon_column(&self, l: &L, p: Pose, info: Option<&hudinfo::Info>) {
         let d = &self.d;
-        let col = hud_color(p.ct);
-        let (h, s, v) = {
-            let rgb = egui::Rgba::from(col);
-            let hsva = egui::ecolor::Hsva::from(rgb);
-            (hsva.h, hsva.s, hsva.v)
+        // Icon tints measured on CS2 frames (unselected, selected).
+        let (dim, bright) = if p.ct {
+            (Color::from_rgb(146, 184, 226), Color::from_rgb(163, 204, 245))
+        } else {
+            (Color::from_rgb(238, 205, 143), Color::from_rgb(248, 239, 187))
         };
-        let dim: Color = egui::ecolor::Hsva::new(h, s * 0.96, v * 0.9, 1.).into();
-        let bright = Color::from_rgb(
-            (col.r() as f32 * 1.25).min(255.) as u8,
-            (col.g() as f32 * 1.15).min(255.) as u8,
-            (col.b() as f32 * 1.05).min(255.) as u8,
-        );
         let item = d.items[p.item as usize].as_str();
         let right = l.r.width() / l.k;
         let primary = d.items[p.primary as usize].as_str();
@@ -610,23 +631,26 @@ impl Viewer {
             rows.push((5, "c4", item == "c4"));
         }
         let sample = info.and_then(|f| f.at(d.tracks[self.player].id, self.t));
-        // Rows stack upward from the grenade row.
-        let mut y = 830.;
-        for (slot, name, active) in rows.into_iter().rev() {
-            let h = if active { 33. } else { 25. };
-            let row = if slot == 3 { 52. } else { 61. };
-            let icon_y = y - row / 2. - if active { 8. } else { 0. };
-            l.item(name, right - 25., icon_y, Align2::RIGHT_CENTER, vec2(80., h), if active { bright } else { dim });
-            l.text_shadow(Face::Bold, 7., &slot.to_string(), right - 10., y - row + 3.5, Align2::RIGHT_CENTER, Color::WHITE, 0.5);
+        // Rows stack upward from the knife row, 64 px apart. Icons keep their SVG proportions
+        // at 0.7x of the 39.6 px icon height, centred; the selected one at 0.9x, bottom-aligned.
+        let mut top = 770.;
+        for (i, (slot, name, active)) in rows.into_iter().rev().enumerate() {
+            if i > 0 {
+                top -= 64.;
+            }
+            if active {
+                l.item(name, right - 25., top + 36., Align2::RIGHT_BOTTOM, vec2(200., 39.6 * 0.9), bright);
+            } else {
+                l.item(name, right - 25., top + 22.7, Align2::RIGHT_CENTER, vec2(200., 39.6 * 0.7), dim);
+            }
+            l.text_shadow(Face::Bold, 8., &slot.to_string(), right - 10., top + 4., Align2::RIGHT_CENTER, Color::WHITE, 0.5);
             if active {
                 let mut label = lang().map_or_else(|| name.to_uppercase(), |g| g.weapon(name, sample.map(|s| s.def).filter(|d| *d > 0)));
                 if let Some((skin, _)) = sample.and_then(|s| lang()?.skin(s.paint)) {
                     label = format!("{label} | {skin}");
                 }
-                l.text_shadow(Face::Medium, 7.5, &label, right - 24., y - 9., Align2::RIGHT_CENTER, Color::WHITE, 0.5);
-                y -= 8.;
+                l.text_shadow(Face::Medium, 7.7, &label, right - 22., top + 49.5, Align2::RIGHT_CENTER, Color::WHITE, 0.5);
             }
-            y -= row;
         }
         // Grenade row: owned grenades from the right, empty pips for the rest of four.
         let nades = grenades(&p);
@@ -634,13 +658,13 @@ impl Viewer {
             let gx = right - 33. - 40. * i as f32;
             if let Some(n) = nades.get(i) {
                 let active = *n == item;
-                l.item(n, gx, 857., Align2::CENTER_CENTER, vec2(24., if active { 26. } else { 20. }), if active { bright } else { dim });
+                l.item(n, gx, 857., Align2::CENTER_CENTER, vec2(60., 39.6 * if active { 0.9 } else { 0.7 }), if active { bright } else { dim });
             } else {
                 l.ui.painter().circle_filled(l.p(gx, 857.), 4.6 * l.k, Color::from_black_alpha(170));
             }
         }
-        if nades.len() > 0 || true {
-            l.text_shadow(Face::Bold, 7., "4", right - 10., 838., Align2::RIGHT_CENTER, Color::WHITE, 0.5);
+        if !nades.is_empty() {
+            l.text_shadow(Face::Bold, 8., "4", right - 10., 842., Align2::RIGHT_CENTER, Color::WHITE, 0.5);
         }
     }
 
@@ -651,55 +675,71 @@ impl Viewer {
         let paint = ui.painter();
         let radar = l.rect(4., 4., 245., 245.);
         let side = radar.width();
-        paint.rect_filled(radar, 0., Color::from_rgba_unmultiplied(40, 32, 28, 200));
+        // Blurred-world backdrop (#000000a0) with the overview added on top (additive blend).
+        paint.rect_filled(radar, 0., Color::from_black_alpha(160));
         if let Some(tex) = &self.textures.radar {
-            paint.image(tex.id(), radar, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color::WHITE);
+            paint.image(tex.id(), radar, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color::from_rgba_premultiplied(255, 255, 255, 0));
         }
-        paint.rect_stroke(radar, 0., Stroke::new(1. * l.k, alpha(Color::from_rgb(110, 150, 220), 0.9)));
+        paint.rect_stroke(radar, 0., Stroke::new(1. * l.k, alpha(CT_HUD, 0.9)));
         let (ox, oy, scale) = RADAR_POS;
         let to = |p: [f32; 3]| pos2(radar.left() + (p[0] - ox) / scale / 1024. * side, radar.top() + (oy - p[1]) / scale / 1024. * side);
         let tick = self.t as i32;
-        for e in d.effects.iter().filter(|e| tick >= e.start && tick < e.end) {
-            let (r, c) = if e.smoke { (144., Color::from_rgba_unmultiplied(200, 200, 200, 170)) } else { (110., Color::from_rgba_unmultiplied(255, 120, 30, 140)) };
-            paint.circle_filled(to(e.pos), r / scale / 1024. * side, c);
+        for e in d.effects.iter().filter(|e| e.smoke && tick >= e.start && tick < e.end) {
+            paint.circle_filled(to(e.pos), 144. / scale / 1024. * side, Color::from_rgba_unmultiplied(200, 200, 200, 120));
         }
+        let c4 = |at: Pos2| self.textures.image(ui, "hud/radar/c4_sml", Rect::from_center_size(at, vec2(10., 10.) * l.k), Color::from_rgb(240, 130, 40));
         if let Some(g) = d.drops.iter().take_while(|g| g.start <= tick).filter(|g| g.item == "c4" && tick < g.end).last() {
-            paint_icon(ui, icon("c4"), to(g.pos), Align2::CENTER_CENTER, 8. * l.k, if g.planted { Color::from_rgb(232, 64, 50) } else { T_TEXT });
+            c4(to(g.pos));
         }
-        for (i, q) in poses.iter().enumerate() {
-            let Some(q) = q else { continue };
+        // Radar numbers follow the team bar order: CT 1-5, T 6-0.
+        let mut order: Vec<usize> = (0..poses.len()).filter(|i| poses[*i].is_some()).collect();
+        order.sort_by_key(|i| (!poses[*i].unwrap().ct, info.and_then(|f| f.players.get(&d.tracks[*i].id)).map_or(100 + *i as i32, |p| p.slot)));
+        let on_map = self.textures.images.get("hud/radar/icon-on-map");
+        for (n, &i) in order.iter().enumerate().rev() {
+            let q = poses[i].unwrap();
             let c = to(q.xyz);
             if !radar.contains(c) {
                 continue;
             }
-            let id = d.tracks[i].id;
-            let col = player_color(info, id).unwrap_or(if q.ct { CT_HUD } else { T_HUD });
+            let me_ = self.free.is_none() && i == self.player;
+            let col = if me_ { Color::WHITE } else if q.ct { Color::from_rgb(30, 210, 255) } else { Color::from_rgb(255, 221, 35) };
             if q.hp == 0 {
                 let k = 2.5 * l.k;
                 for dir in [vec2(1., 1.), vec2(1., -1.)] {
-                    paint.line_segment([c - dir * k, c + dir * k], Stroke::new(1.5 * l.k, alpha(col, 0.8)));
+                    paint.line_segment([c - dir * k, c + dir * k], Stroke::new(1.5 * l.k, alpha(col, 0.7)));
                 }
                 continue;
             }
-            let me_ = self.free.is_none() && i == self.player;
-            let r = if me_ { 4.6 } else { 4. } * l.k;
-            let f = egui::Vec2::angled(-q.yaw.to_radians());
-            let tip = c + f * (r + 3.5 * l.k);
-            let side_ = f.rot90() * r * 0.75;
-            paint.add(egui::Shape::convex_polygon(vec![tip, c + side_, c - side_], col, Stroke::NONE));
-            paint.circle_filled(c, r, col);
-            paint.circle_stroke(c, r, Stroke::new(0.8 * l.k, Color::from_black_alpha(160)));
+            let size = vec2(9.2, 9.2) * l.k;
             if me_ {
-                paint.circle_stroke(c, r + 1.2 * l.k, Stroke::new(1.2 * l.k, Color::WHITE));
+                // The spectated player's view cone.
+                let mut m = egui::Mesh::default();
+                m.colored_vertex(c, Color::from_white_alpha(110));
+                for j in 0..=12 {
+                    let a = (-q.yaw - 45. + 90. * j as f32 / 12.).to_radians();
+                    m.colored_vertex(c + egui::Vec2::angled(a) * 22. * l.k, Color::TRANSPARENT);
+                    if j > 0 {
+                        m.add_triangle(0, j, j + 1);
+                    }
+                }
+                paint.add(m);
             }
+            if let Some(tex) = on_map {
+                // The icon points up; turn it to the player's yaw.
+                Image::new((tex.id(), size)).tint(col).rotate((90. - q.yaw).to_radians(), vec2(0.5, 0.5)).paint_at(ui, Rect::from_center_size(c, size));
+            } else {
+                paint.circle_filled(c, size.x / 2., col);
+            }
+            let num = ((n + 1) % 10).to_string();
+            l.typer.paint(ui, Face::Bold, 4. * l.k, &num, c, Align2::CENTER_CENTER, Color::from_rgb(20, 30, 40));
             if q.bomb {
-                paint.circle_stroke(c, r + 2.5 * l.k, Stroke::new(1. * l.k, Color::from_rgb(232, 64, 50)));
+                c4(c + vec2(-9., 1.) * l.k);
             }
         }
         let place = info.and_then(|f| f.at(d.tracks[self.player].id, self.t)).map(|s| info.unwrap().place(s)).unwrap_or("");
         if !place.is_empty() {
             let name = lang().map_or(place, |g| g.place(place));
-            l.text_shadow(Face::Medium, 10.5, name, 125., 260., Align2::CENTER_CENTER, hud_color(me.ct), 0.5);
+            l.text_shadow(Face::Medium, 11.3, name, 125., 259.5, Align2::CENTER_CENTER, hud_color(me.ct), 0.25);
         }
     }
 
@@ -743,8 +783,8 @@ impl Viewer {
                 let mut v: Vec<(f32, Box<dyn Fn(f32, f32) + '_>)> = Vec::new();
                 if let Some(tag) = clan(id) {
                     let t = format!("[{tag}]");
-                    let w = l.width(face, 6.4, &t);
-                    v.push((w + 3., Box::new(move |x, y| { l.text_shadow(face, 6.4, &t, x, y, Align2::LEFT_CENTER, col(id), 0.8 * fade); })));
+                    let w = l.width(face, cap, &t);
+                    v.push((w + 3., Box::new(move |x, y| { l.text_shadow(face, cap, &t, x, y, Align2::LEFT_CENTER, col(id), 0.8 * fade); })));
                 }
                 let n = d.name(id).to_owned();
                 let w = l.width(face, cap, &n);
@@ -784,9 +824,9 @@ impl Viewer {
             let killer_local = me == Some(k.killer);
             let bg = if killer_local {
                 Color::from_black_alpha(231)
-            } else if me == Some(k.victim) {
-                Color::from_rgba_unmultiplied(99, 6, 6, 210)
             } else {
+                // DeathNotice_Victim (#630606d2) only marks the local player, never the
+                // spectated one: CS2 demos draw the spectated player's death on the normal backdrop.
                 Color::from_black_alpha(160)
             };
             l.ui.painter().rect_filled(row, rounding, alpha(bg, fade));

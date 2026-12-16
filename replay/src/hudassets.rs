@@ -17,7 +17,6 @@ pub struct Assets {
     pub icons: HashMap<String, Arc<[u8]>>,
     pub font: Option<Vec<u8>>,
     pub radar: Option<(usize, usize, Vec<u8>)>,
-    pub dots: Option<(usize, usize, Vec<u8>)>,
     /// Raster HUD images keyed like icons ("hud/radar/icon-on-map").
     pub images: HashMap<String, (usize, usize, Vec<u8>)>,
     pub portraits: Vec<egui::ColorImage>,
@@ -33,13 +32,12 @@ pub fn load(dir: PathBuf) {
         let src = DirSource::new(&dir);
         let mut icons = HashMap::new();
         let mut portraits = Vec::new();
-        let (mut radar, mut dots) = (None, None);
+        let mut radar = None;
         let mut images = HashMap::new();
         let mut files: HashMap<&str, Vec<u8>> = HashMap::new();
         if let Ok(pak) = Vpk::open(&src, "pak01_dir.vpk") {
             let image = |path: &str| crate::world::rgba(&pak.read_file(&src, path).ok()?).ok();
             radar = image("panorama/images/overheadmaps/de_dust2_radar_psd.vtex_c");
-            dots = image("panorama/images/backgrounds/bluedots_large_png.vtex_c");
             for name in ["hud/radar/icon-on-map", "hud/radar/icon-selected", "hud/radar/icon-direction-indicator", "hud/radar/c4_sml", "hud/healtharmor/icon-shield", "hud/teamcounter/teamcounter_skull"] {
                 if let Some(img) = image(&format!("panorama/images/{name}_png.vtex_c")) {
                     images.insert(name.to_owned(), img);
@@ -83,7 +81,7 @@ pub fn load(dir: PathBuf) {
         let mut faces = Vec::new();
         if let Ok(raw) = std::fs::read(windir.join("Fonts/bahnschrift.ttf")) {
             // Stratum2 Bold, Stratum2 Regular (medium), Stratum2 Light Condensed.
-            for (wght, wdth) in [(700., 100.), (600., 100.), (400., 87.5)] {
+            for (wght, wdth) in [(700., 100.), (600., 100.), (350., 75.)] {
                 if let Ok(mut f) = FontVec::try_from_vec(raw.clone()) {
                     f.set_variation(b"wght", wght);
                     f.set_variation(b"wdth", wdth);
@@ -95,7 +93,7 @@ pub fn load(dir: PathBuf) {
             faces.push(f);
         }
         eprintln!("HUD: {} icons, {} portraits, {} strings", icons.len(), portraits.len(), lang.loc.len());
-        let _ = ASSETS.set(Assets { icons, font, radar, dots, images, portraits, lang, faces });
+        let _ = ASSETS.set(Assets { icons, font, radar, images, portraits, lang, faces });
     });
 }
 fn find(h: &[u8], n: &[u8]) -> Option<usize> {
@@ -339,6 +337,8 @@ pub enum Face {
     Bold = 0,
     Medium = 1,
     Light = 2,
+    /// Bold, drawn 1.14x wider: Stratum2's big HUD digits are wider than Bahnschrift's.
+    Wide = 3,
 }
 
 /// One rasterized line of text: white coverage in a texture, sized in physical pixels.
@@ -358,14 +358,20 @@ pub struct Typer {
     frame: std::cell::Cell<u64>,
 }
 
-pub struct Placed {
-    pub rect: egui::Rect,
+impl Face {
+    fn index(self) -> usize {
+        if self == Face::Wide { 0 } else { self as usize }
+    }
+    fn stretch(self) -> f32 {
+        match self {
+            Face::Wide => 1.14,
+            Face::Light => 0.74,
+            _ => 1.,
+        }
+    }
 }
 
 impl Typer {
-    pub fn ready() -> bool {
-        ASSETS.get().is_some_and(|a| !a.faces.is_empty())
-    }
     pub fn next_frame(&self) {
         let f = self.frame.get() + 1;
         self.frame.set(f);
@@ -376,7 +382,7 @@ impl Typer {
     }
     /// Width in points of `text` at cap height `cap` (points).
     pub fn width(&self, ctx: &egui::Context, face: Face, cap: f32, text: &str) -> f32 {
-        self.line(ctx, face, cap, text, |l| l.size[0]).unwrap_or(0.) / ctx.pixels_per_point()
+        self.line(ctx, face, cap, text, |l| l.size[0]).unwrap_or(0.) * face.stretch() / ctx.pixels_per_point()
     }
     fn line<R>(&self, ctx: &egui::Context, face: Face, cap: f32, text: &str, f: impl FnOnce(&Line) -> R) -> Option<R> {
         let ppp = ctx.pixels_per_point();
@@ -385,7 +391,7 @@ impl Typer {
         let mut lines = self.lines.borrow_mut();
         if !lines.contains_key(&key) {
             let a = ASSETS.get()?;
-            let main = a.faces.get(face as usize).or_else(|| a.faces.last())?;
+            let main = a.faces.get(face.index()).or_else(|| a.faces.last())?;
             let fallback = a.faces.last()?;
             let (image, size, baseline) = rasterize(main, fallback, px as f32 / 8., text)?;
             let tex = ctx.load_texture(format!("txt:{text}:{px}:{}", face as u8), image, egui::TextureOptions::LINEAR);
@@ -403,12 +409,12 @@ impl Typer {
         let ctx = ui.ctx();
         let ppp = ctx.pixels_per_point();
         let (tex, size, baseline) = self.line(ctx, face, cap, text, |l| (l.tex.id(), l.size, l.baseline))?;
-        let w = size[0] / ppp;
+        let w = size[0] * face.stretch() / ppp;
         let cap_box = align.anchor_size(at, egui::vec2(w, cap));
         let top = cap_box.bottom() - baseline / ppp;
         let x = cap_box.left();
         let min = egui::pos2((x * ppp).round() / ppp, (top * ppp).round() / ppp);
-        let rect = egui::Rect::from_min_size(min, egui::vec2(size[0], size[1]) / ppp);
+        let rect = egui::Rect::from_min_size(min, egui::vec2(size[0] * face.stretch(), size[1]) / ppp);
         let uv = egui::Rect::from_min_max(egui::pos2(0., 0.), egui::pos2(1., 1.));
         ui.painter().image(tex, rect, uv, color);
         Some(cap_box)
@@ -505,7 +511,4 @@ pub fn request_avatars(ids: Vec<u64>) {
 /// Avatars once decoded (taken once by the UI thread).
 pub fn take_avatars() -> Option<HashMap<u64, egui::ColorImage>> {
     AVATARS.lock().ok()?.take()
-}
-pub fn avatars_pending() -> bool {
-    AVATARS_ASKED.get().is_some() && AVATARS.lock().is_ok_and(|g| g.is_some())
 }
