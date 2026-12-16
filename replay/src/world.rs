@@ -66,6 +66,8 @@ impl Flames {
 pub struct Lighting {
     pub exposure: f32,
     pub white: f32,
+    /// Hable curve: shoulder, linear strength, linear angle, toe strength, toe numerator, toe denominator.
+    pub curve: [f32; 6],
     pub fog: [f32; 4],
     pub sunlight: Vec3,
     pub sky_gain: f32,
@@ -86,7 +88,7 @@ impl Lighting {
 
     fn read(archive: &Archive, entities: Option<&Value>) -> Self {
         let mut settings = Self {
-            exposure: 1., white: 1.65, fog: [512., 9000., 1.3, 0.5],
+            exposure: 1., white: 1.65, curve: [0., 0.0009, 0.0009, 1., 1., 1.], fog: [512., 9000., 1.3, 0.5],
             sunlight: Vec3::new(2.5, 1.84, 1.29),
             sky_gain: 1., correction: None,
         };
@@ -115,6 +117,10 @@ impl Lighting {
                             && let Some(tone) = post.get("m_toneMapParams") {
                             settings.exposure *= number(tone,"m_flExposureBias",0.).exp2();
                             settings.white = number(tone,"m_flWhitePoint",settings.white).max(0.01);
+                            for (dst, key) in settings.curve.iter_mut().zip(["m_flShoulderStrength",
+                                "m_flLinearStrength","m_flLinearAngle","m_flToeStrength","m_flToeNum","m_flToeDenom"]) {
+                                *dst = number(tone, key, *dst);
+                            }
                         }
                     }
                 }
@@ -127,6 +133,10 @@ impl Lighting {
                 _ => {}
             }
         }
+        // Scene-referred scale between the baked lightmaps and CS2's exposure,
+        // measured against CS2 frames of the same cameras (shadowed and sunlit
+        // surfaces agree on it). Dust II's curve is nearly linear (x / white).
+        settings.exposure *= 1.41;
         settings
     }
 }

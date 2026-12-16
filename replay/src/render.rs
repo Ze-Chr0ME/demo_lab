@@ -44,12 +44,15 @@ uniform float sky_gain;
 vec3 linearize(vec3 c){
     return pow(max(c,vec3(0.)),vec3(2.2));
 }
+// Hable filmic curve with the post-processing volume's parameters
+// (shoulder, linear strength, linear angle, toe strength / toe numerator, toe denominator, white).
+uniform vec4 curve;
+uniform vec3 toe;
+vec3 hable(vec3 x){
+    return (x*(curve.x*x+curve.z*curve.y)+curve.w*toe.x)/(x*(curve.x*x+curve.y)+curve.w*toe.y)-toe.x/toe.y;
+}
 vec3 grade(vec3 linearRgb){
-    // Dust II has almost linear midtones. Roll off only the highlights
-    // towards the volume's white point, then sample the display-space LUT.
-    vec3 x=max(linearRgb*tone.x,vec3(0.));
-    vec3 shoulder=max(x-0.65,vec3(0.));
-    x-=shoulder*shoulder/(shoulder+0.35*(tone.y-0.65)/max(0.01,tone.y-1.));
+    vec3 x=hable(max(linearRgb*tone.x,vec3(0.)))/hable(vec3(toe.z));
     vec3 c=pow(clamp(x,0.,1.),vec3(1./2.2));
     return lut_size>0. ? texture(correction,(c*(lut_size-1.)+0.5)/lut_size).rgb : c;
 }
@@ -533,6 +536,8 @@ impl Renderer {
                 g.use_program(Some(program));
                 let l = &world.lighting;
                 g.uniform_2_f32(g.get_uniform_location(program,"tone").as_ref(),l.exposure,l.white);
+                g.uniform_4_f32_slice(g.get_uniform_location(program,"curve").as_ref(),&l.curve[..4]);
+                g.uniform_3_f32(g.get_uniform_location(program,"toe").as_ref(),l.curve[4],l.curve[5],l.white);
                 g.uniform_4_f32_slice(g.get_uniform_location(program,"fog").as_ref(),&l.fog);
                 g.uniform_3_f32_slice(g.get_uniform_location(program,"sun").as_ref(),&SUN.to_array());
                 g.uniform_3_f32_slice(g.get_uniform_location(program,"sunlight").as_ref(),&l.sunlight.to_array());
