@@ -364,15 +364,20 @@ fn transform(v: Option<&Value>) -> Mat4 {
     let Some(rows) = v.and_then(Value::as_array) else {
         return Mat4::IDENTITY;
     };
+    // Aggregate fragments use a flat row-major 3x4 matrix. Standalone
+    // scene objects store the same transform as three nested rows.
     let mut m = Mat4::IDENTITY;
-    for (i, row) in rows.iter().take(3).enumerate() {
-        if let Some(r) = row.as_array()
-            && r.len() == 4
-        {
-            *m.col_mut(i) = Vec4::from_array(std::array::from_fn(|j| {
-                r[j].as_f64().unwrap_or_default() as f32
-            }));
-        }
+    for i in 0..3 {
+        let row = if rows.len() == 12 {
+            &rows[i * 4..i * 4 + 4]
+        } else if let Some(row) = rows.get(i).and_then(Value::as_array).filter(|r| r.len() == 4) {
+            row
+        } else {
+            return Mat4::IDENTITY;
+        };
+        *m.col_mut(i) = Vec4::from_array(std::array::from_fn(|j| {
+            row[j].as_f64().unwrap_or_default() as f32
+        }));
     }
     m.transpose()
 }
@@ -780,5 +785,21 @@ impl World {
             sun,
             sky,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn miniature_prop_transform_matches_standalone_rows() {
+        let values = [0., -0.0625, 0., 160., 0.0625, 0., 0., -350., 0., 0., 0.0625, 205.]
+            .map(Value::Float);
+        let nested = Value::Array(values.chunks_exact(4).map(|r| Value::Array(r.to_vec())).collect());
+        let flat = Value::Array(values.to_vec());
+        let m = transform(Some(&flat));
+        assert_eq!(m, transform(Some(&nested)));
+        assert_eq!(m.transform_point3(Vec3::new(16., 32., 48.)), Vec3::new(158., -349., 208.));
     }
 }
