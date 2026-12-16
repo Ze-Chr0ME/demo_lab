@@ -50,7 +50,7 @@ void main(){
     float depth=texture(scene,gl_FragCoord.xy*viewport).x;
     float end=1.5/((1.-depth*(1.-1.5/11000.))*(vp*vec4(rd,0.)).w);
     float age=params.x, spread=params.y, fade=params.z;
-    float radius=min(spread+34.,248.);
+    float radius=min(spread+40.,248.);
     vec3 extent=vec3(radius,radius,min(radius,168.));
     vec3 a=(-extent-ro)/rd, b=(extent-ro)/rd;
     vec3 near=min(a,b), far=max(a,b);
@@ -61,8 +61,10 @@ void main(){
     vec3 ground=ro+rd*end;
     if(ground.z<60. && ground.z>-168. && dot(ground.xy,ground.xy)<122500.) {
         vec3 q=ground+sun*max(0.,-ground.z/sun.z);
-        float cover=rangeAt(q);
-        shadow=(1.-smoothstep(spread-25.,spread+12.,cover))*fade*min(spread/65.,1.)*.43;
+        // Include the shadow cast by the elevated crown as well as
+        // the footprint. A single ground sample misses the shaded rim.
+        float cover=min(rangeAt(q),rangeAt(q+sun*62.));
+        shadow=(1.-smoothstep(spread-15.,spread+24.,cover))*fade*min(spread/65.,1.)*.43;
         shadow*=gaps(center+q,0.);
     }
     if(stop<=start && shadow==0.) discard;
@@ -86,14 +88,19 @@ void main(){
         // Two moving bands from the game's Worley-Perlin volume. Its channels
         // contain different spatial frequencies and have different means.
         vec3 uv=(p+vec3(0,0,48.))/(512.*max(.45,growth));
-        vec4 low=textureLod(billows,uv*scales.x+phase,0.);
-        vec4 high=textureLod(billows,uv*scales.y+phase.yzx*motion.y,0.);
+        vec3 lowUV=uv*(.82*scales.x)+phase;
+        vec4 low=textureLod(billows,lowUV,0.);
+        vec4 high=textureLod(billows,uv*(.8*scales.y)+phase.yzx*motion.y,0.);
         float coarse=(low.g-.147)*24.+(low.b-.42)*8.;
         float fine=(high.a-.075)*6.+(high.r-.074)*3.;
         float n=(scales.z*coarse+scales.w*fine)*motion.w;
-        float shape=edge+clamp(n*38.,-28.,28.)-55.*(1.-fade);
+        // The coarse lobes carry the silhouette. Fine noise mostly affects
+        // extinction, so it cannot produce detached spikes around the rim.
+        float skirt=1.-smoothstep(-10.,75.,p.z);
+        float offset=growth*(skirt*24.-9.)+n*10.+coarse*6.;
+        float shape=edge+clamp(offset,-23.,26.)-55.*(1.-fade);
         float z=p.z+48.;
-        float d=smoothstep(-12.,24.,shape)*smoothstep(-2.,20.,spread-z);
+        float d=smoothstep(-14.,19.,shape)*smoothstep(-2.,20.,spread-z);
         d*=mix(.45,1.3,clamp(.52+n,0.,1.))*fade*fade;
         d*=gaps(p+center,n);
         if(d>0.001){
@@ -115,6 +122,11 @@ void main(){
             amb*=1.-lighting.z*.48*smoothstep(38.,138.,edge);
             vec3 lin=ambient_color*sky*amb
                     +sun_color*(lighting.y/.35)*sunlit*(.84+.16*n);
+            // A short directional derivative shades each lobe, including
+            // the small folds within the larger silhouette.
+            vec4 up=textureLod(billows,lowUV+sun*(.02*scales.x),0.);
+            float slope=(low.g-up.g)*12.+(low.b-up.b)*7.+fine*.52;
+            lin*=clamp(1.+slope*(.18+.23*highZ),.60,1.50);
             vec3 color=grade(lin*mix(vec3(1.),early_tint,tint));
             acc+=T*(1.-k)*color;
             T*=k;
