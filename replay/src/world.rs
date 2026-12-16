@@ -210,11 +210,9 @@ impl Archive {
     fn light(&self, name: &str, fmt: PixelFormat) -> Result<Lightmap> {
         let tex = self.texture(&format!("maps/de_dust2/lightmaps/{name}.vtex"))?;
         ensure!(tex.format() == fmt, "Unexpected {name} encoding");
-        let mip = if fmt == PixelFormat::Bc6h && tex.width() > 4096 && tex.mips().len() > 1 {
-            1
-        } else {
-            0
-        };
+        // Full resolution: half-size irradiance bleeds light into corners and
+        // flattens the contact shadows CS2 shows.
+        let mip = if tex.width() > 8192 && tex.mips().len() > 1 { 1 } else { 0 };
         Ok(Lightmap {
             w: (tex.width() >> mip) as i32,
             h: (tex.height() >> mip) as i32,
