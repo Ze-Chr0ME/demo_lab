@@ -541,6 +541,7 @@ struct Shadow {
 }
 pub struct Renderer {
     grey: Grey,
+    glow: crate::glow::Glow,
     sprites: Sprites,
     skin: Skin,
     smoke: Smoke,
@@ -944,6 +945,7 @@ impl Renderer {
             );
             Ok(Arc::new(Self {
                 grey,
+                glow: crate::glow::Glow::new(g, SKIN_VERT)?,
                 cameras: [program,skin.program].map(|p| g.get_uniform_location(p,"camera").unwrap()),
                 sprites,
                 skin,
@@ -1217,6 +1219,7 @@ impl Renderer {
                     if pass {
                         self.draw_sprites(g, v);
                         self.draw_smokes(g, v);
+                        self.glow.draw(g, fbo, self.skin.vao, v.vp, &v.draws);
                         g.use_program(Some(self.skin.program));
                         g.bind_vertex_array(Some(self.skin.vao));
                         g.enable(gl::CULL_FACE);
@@ -1228,7 +1231,7 @@ impl Renderer {
                     g.uniform_matrix_4_f32_slice(Some(&self.skin.model), false, &model.to_cols_array());
                     for d in v.draws.iter().filter(|d| d.view == pass && (pass || d.visible(&frustum))) {
                         if let Some((_, volumes)) = &self.skin.probes {
-                            let point = if pass { v.eye } else { d.center };
+                            let point = if pass { v.eye } else { d.sphere().0 };
                             let params = volumes.iter().find(|p| p.contains(point)).map_or(
                                 [Vec3::ZERO; 4],
                                 |p| [p.low, p.size / (p.high - p.low), p.offset, p.size],
