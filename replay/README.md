@@ -45,13 +45,13 @@ $env:DUST_TEST_DEMO = 'D:\Demos\dust2.dem'
 $env:CS2_GAME_DIR = 'D:\SteamLibrary\steamapps\common\Counter-Strike Global Offensive\game\csgo'
 $env:DUST_MUTE = '1'
 cargo test --locked --release -- --ignored
-.\target\release\dust-replay.exe --benchmark --window-pos '-1740,430' "$env:DUST_TEST_DEMO"
+.\target\release\dust-replay.exe --benchmark --window-pos '-1900,380' "$env:DUST_TEST_DEMO"
 ```
 
 The benchmark disables VSync, waits for GPU completion each frame, discards 90 warmup
 frames and measures the following 900 frames across several player perspectives.
 The example position is for a secondary display to the left of the primary. Adjust it for your desktop.
-The benchmark exercises the renderer and HUD. The ignored tests check demo parsing,
+The benchmark exercises the renderer, HUD and muted audio mixer. The ignored tests check demo parsing,
 animation sound markers and muted audio decoding separately.
 It prints load times, frame times and window dimensions to stderr. Interactive playback
 uses VSync and stops continuous rendering when paused.
@@ -74,8 +74,13 @@ on the ground with their game models until picked up or the next round.
 **Grenades.** Projectiles fly with their game models, interpolated per tick. Smokes are
 raymarched volumes that sit on the ground and hide players. Molotovs and incendiaries burn
 with an animated flame sheet from the installed Molotov particle definition. The spread
-is approximate, with a procedural fallback if the texture is missing. HE grenades flash
-and leave smoke puffs. Flashbangs burst and a flashed POV whites out. Shots show muzzle
+is approximate, with a procedural fallback if the texture is missing. HE grenades leave
+a brief wake in smoke and a larger opening at detonation. The smoke refills over about
+two seconds. Flashbangs flare and a flashed POV fades back in using the recorded blind
+duration. Deployed decoys play simulated bursts between activation and detonation. The
+cadence is approximate because the demo omits individual decoy shots.
+
+**Shots and damage.** Shots show muzzle
 flashes and tracers. Sparks and wall marks use recorded impact coordinates when available,
 otherwise a ray from the player's recorded aim. The fallback misses spread and penetration.
 Hit spray and nearby stains follow damage events. View punch, damage shake and the scope mask are approximations.
@@ -116,6 +121,7 @@ These environment variables are for development:
 | `DUST_CAPTURE=<dir>` | Benchmark: dump 3D frames as raw RGBA |
 | `DUST_CAPTURE_UI=<dir>` | Benchmark: dump whole-window screenshots, HUD included |
 | `DUST_BENCH_CHASE=1\|top\|victim\|hit\|nade\|fire` | Benchmark behind the killer, overhead, at a body, in slow motion on hit, following grenades or looking at fire |
+| `DUST_BENCH_CHASE=burst\|smoke` | Slow-motion grenade bursts or matching views before, during and after a blast in smoke |
 | `DUST_BENCH_LANDED=1` | With `nade`, hold on where the grenade lands |
 | `DUST_SCOREBOARD=1` | Always show the scoreboard |
 | `DUST_AUTOPLAY=1` | Start playing without taking focus |

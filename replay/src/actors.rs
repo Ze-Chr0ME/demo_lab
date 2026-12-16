@@ -28,7 +28,7 @@ fn burst(out: &mut Vec<Sprite>, pos: Vec3, age: f32, kind: u8) {
             pos + Vec3::Z * age * 22.,
             14. + age * 33.,
             3.,
-            0.35 * (1. - age / 0.85),
+            0.35 * (1. - age / 0.85) * ((age - 0.11) / 0.13).clamp(0., 1.),
         );
         return;
     }
@@ -211,6 +211,7 @@ pub fn sprites(d: &Demo, t: f32) -> Vec<Sprite> {
             || item.contains("flash")
             || item.contains("molotov")
             || item == "c4"
+            || item == "decoy"
             || item.contains("silencer")
         {
             continue;

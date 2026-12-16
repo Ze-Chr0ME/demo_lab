@@ -492,7 +492,35 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                 } else {
                     self.d.tracks[self.player].at(self.t)
                 };
-                if std::env::var("DUST_BENCH_CHASE").is_ok_and(|v| v=="burst") && !self.d.detonations.is_empty() {
+                if std::env::var("DUST_BENCH_CHASE").is_ok_and(|v| v == "smoke")
+                    && let Some((tick,center)) = self.d.detonations.iter().filter_map(|&(at,p,k)| {
+                        if k != 2 { return None }
+                        self.d.effects.iter().filter(|e| e.smoke && e.start <= at && at < e.end)
+                            .map(|e| Vec3::from(e.pos) + Vec3::Z * 78.)
+                            .find(|&c| Vec3::from(p).distance(c) < 185.)
+                            .map(|c| (at,c))
+                    }).cycle().nth(i / 270)
+                {
+                    // Same camera before, during and after a nearby blast.
+                    let phase = [-0.75, -0.22, 1.36][(i / 90) % 3];
+                    self.t = tick as f32 + (phase + (i % 90) as f32 / 100.) * self.d.hz;
+                    if i == 1 || i % 270 == 0 {
+                        // Prefer an unobstructed angle, including in the tunnels.
+                        let mut best = 0.;
+                        for n in 0..12 {
+                            let mut camera = Pose { yaw: n as f32 * 30., pitch: 14., ..Pose::default() };
+                            let dir = -camera.forward();
+                            let distance = renderer.surfaces.cast(center,dir,380.)
+                                .map_or(380., |hit| hit.pos.distance(center));
+                            if distance > best {
+                                camera.xyz = (center + dir * (distance-12.).max(1.)).into();
+                                self.free = Some(camera);
+                                best = distance;
+                            }
+                            if best >= 380. { break }
+                        }
+                    }
+                } else if std::env::var("DUST_BENCH_CHASE").is_ok_and(|v| v=="burst") && !self.d.detonations.is_empty() {
                     let (tick,pos,kind) = self.d.detonations[(i/90*7)%self.d.detonations.len()];
                     self.t=tick as f32+(i%90) as f32*self.d.hz/if kind==1 {780.}else{420.};
                     self.free=Some(Pose { xyz:(Vec3::from(pos)+Vec3::new(-245.,-106.,82.)).into(),
@@ -798,6 +826,22 @@ mod tests {
         };
         let ctx = egui::Context::default();
         let _ = ctx.run(raw, |c| v.keys(c, 0.01));
+    }
+    #[test]
+    fn smoke_wake_and_blast_recover_on_seek() {
+        let mut d = fixture().d;
+        d.effects.push(crate::demo::Effect { start: 100, end: 600, pos: [0.; 3], smoke: true });
+        let center = Vec3::Z * 78.;
+        d.flights.push((200, center.into(), 2, 1));
+        d.detonations.push((250, center.into(), 2));
+        let obscured = |tick| actors::smokes(&d,tick)[0].contains(center);
+        assert!(obscured(199.));
+        assert!(!obscured(201.));
+        assert!(obscured(230.));
+        assert!(!obscured(270.));
+        assert!(obscured(400.));
+        assert!(!obscured(270.));
+        assert!(obscured(199.));
     }
     #[test]
     fn interrupted_defuse_restarts_audio_and_stops_beeps_on_completion() {
