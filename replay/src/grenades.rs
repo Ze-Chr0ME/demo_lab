@@ -6,7 +6,7 @@
 //! 0 Molotov flame sheet, 9 incendiary flame sheet (HDR), 1 glow, 2 puff,
 //! 7 flashbang flare, 8 HE smoke sheet, 10 HE fireball sheet, 11 incendiary spray,
 //! 12 Molotov spray, 13 orange flare, 14 scorch decal, 15 spark streak, 16 teal glow.
-use crate::{demo::Demo, render::Sprite};
+use crate::{demo::{Demo, Effect}, render::Sprite};
 use glam::Vec3;
 
 /// Point light. Color is linear RGB already scaled by intensity.
@@ -117,11 +117,40 @@ fn flash(o: &mut Out, lights: &mut Vec<Light>, pos: Vec3, a: f32) {
     o.add(2, pos + Vec3::Z * a * 22., 14. + a * 33., 0., 3., 0.35 * (1. - a / 0.85) * ((a - 0.08) / 0.13).clamp(0., 1.));
 }
 
+const FLAME_ALPHA: f32 = 0.42;
+
+/// Where the inferno burns at `age`: the recorded flame spots (CInferno m_firePositions) with their own ages,
+/// or a synthetic spreading disc when the demo cache has none.
+fn flame_spots(e: &Effect, t: f32, hz: f32, out: &mut Vec<(Vec3, f32)>) {
+    out.clear();
+    if e.flames.is_empty() {
+        let age = (t - e.start as f32) / hz;
+        for i in 0..12 {
+            let f = i as f32;
+            let born = 0.025 * f;
+            if age < born {
+                break;
+            }
+            let (s, c) = (f * 2.39996).sin_cos();
+            let r = (f / 12.).sqrt() * 75.;
+            out.push((Vec3::from(e.pos) + Vec3::new(s * r, c * r, 0.), age - born));
+        }
+        return;
+    }
+    for &(at, p) in e.flames.iter().take_while(|f| f.0 as f32 <= t) {
+        out.push((Vec3::from(p), (t - at as f32) / hz));
+    }
+}
+
 /// Burning ground fire. Incendiaries burn white-hot with a teal start burst, Molotovs orange.
-fn fire(o: &mut Out, lights: &mut Vec<Light>, pos: Vec3, age: f32, left: f32, inc: bool) {
-    let grow = 1. - (-age * 0.9).exp();
+/// CS2 fills the area between the inferno's flame spots with many small tongues (fire_core / fire_filler
+/// snapshots); here each spot gets a cluster and close neighbours get filler flames between them.
+fn fire(o: &mut Out, lights: &mut Vec<Light>, e: &Effect, t: f32, hz: f32, spots: &mut Vec<(Vec3, f32)>) {
+    let pos = Vec3::from(e.pos);
+    let inc = e.incendiary;
+    let age = (t - e.start as f32) / hz;
+    let left = (e.end as f32 - t) / hz;
     let fade = (left * 1.2).clamp(0., 1.);
-    let radius = 24. + 96. * grow;
     // Impact burst: inferno_fx/incendiary_explosion (teal) or molotov_explosion (orange).
     if age < 0.9 {
         let k = (1. - age / 0.9).powi(2);
@@ -145,54 +174,88 @@ fn fire(o: &mut Out, lights: &mut Vec<Light>, pos: Vec3, age: f32, left: f32, in
             }
         }
     }
-    let alive = fade * (age / 0.25).min(1.);
-    // Flames: phyllotaxis disc that spreads with the inferno, each an animated sheet sprite.
-    let kind = if inc { 9 } else { 0 };
-    for i in 0..52 {
-        let f = i as f32;
-        let (s, c) = (f * 2.39996).sin_cos();
-        let r = (f / 52.).sqrt() * radius;
-        let edge = 1. - 0.45 * (f / 52.);
-        let h = (22. + 26. * hash(f + 0.3)) * edge * (0.5 + 0.5 * alive);
-        let phase = (age * (1.1 + 0.4 * hash(f + 9.)) + hash(f)).fract();
-        o.add(kind, pos + Vec3::new(s * r, c * r, h * 0.9), h, phase, f, alive * 0.5);
+    flame_spots(e, t, hz, spots);
+    if spots.is_empty() {
+        return;
     }
-    // Bloom over the fire: the burning core is overbright in CS2.
+    let kind = if inc { 9 } else { 0 };
     let flicker = 0.85 + 0.15 * (age * 11.).sin() * (age * 7.3 + 1.).cos();
-    let warm = if inc { 0.9 } else { 0.35 };
-    o.add(1, pos + Vec3::Z * 30., radius * 2.6, age, warm, 0.1 * alive * flicker);
-    o.add(1, pos + Vec3::Z * 22., radius * 1.4, age, warm, 0.16 * alive * flicker);
+    let warm = if inc { 0.4 } else { 0.25 };
+    // One animated sheet tongue: `g` is the spot's growth, `f` a stable seed.
+    let tongue = |o: &mut Out, p: Vec3, g: f32, f: f32| {
+        let h = (13. + 15. * hash(f + 0.3)) * (0.35 + 0.65 * g);
+        let phase = (age * (1.1 + 0.4 * hash(f + 9.)) + hash(f)).fract();
+        o.add(kind, p + Vec3::Z * h * 0.7, h, phase, f, fade * g * FLAME_ALPHA);
+    };
+    let (mut lo, mut hi, mut sum) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN), Vec3::ZERO);
+    for (i, &(p, fa)) in spots.iter().enumerate() {
+        let g = 1. - (-fa * 4.).exp();
+        let base = i as f32 * 7.;
+        for j in 0..7 {
+            let f = base + j as f32;
+            let (s, c) = (f * 2.39996 + hash(base)).sin_cos();
+            let r = 42. * hash(f + 4.).sqrt() * (0.4 + 0.6 * g);
+            tongue(o, p + Vec3::new(s * r, c * r, 0.), g, f);
+        }
+        // Soft bloom over each burning spot: CS2's fire core is overbright.
+        o.add(1, p + Vec3::Z * 20., 110. * (0.5 + 0.5 * g), age, warm, 0.075 * g * fade * flicker);
+        // Filler between this spot and close neighbours.
+        for (k, &(q, qa)) in spots[i + 1..].iter().enumerate() {
+            let d = p.distance(q);
+            if d < 75. {
+                let g2 = g.min(1. - (-qa * 4.).exp());
+                let f = base * 13. + k as f32 * 3.1;
+                tongue(o, p.lerp(q, 0.3 + 0.4 * hash(f)), g2, f + 100.);
+            }
+        }
+        lo = lo.min(p);
+        hi = hi.max(p);
+        sum += p;
+    }
+    let center = sum / spots.len() as f32;
+    let extent = (hi - lo).truncate().length() * 0.5;
     // Sparkles and embers rising through the flames (incendiary_groundfire_fillsparks).
     for i in 0..40 {
         let f = i as f32;
+        let (p, fa) = spots[i % spots.len()];
         let life = 0.6 + 0.9 * hash(f + 1.);
-        let t = ((age + hash(f + 3.) * life) / life).fract();
+        let tt = ((age + hash(f + 3.) * life) / life).fract();
         let (s, c) = (f * 2.39996 + age * 0.2).sin_cos();
-        let r = radius * 1.15 * hash(f + 5.).sqrt();
-        let p = pos + Vec3::new(s * r, c * r, 4. + t * (40. + 70. * hash(f + 6.)));
+        let r = 30. * hash(f + 5.).sqrt();
+        let p = p + Vec3::new(s * r, c * r, 4. + tt * (40. + 70. * hash(f + 6.)));
+        let alive = fade * (fa / 0.25).min(1.);
         if inc {
-            o.add(if i % 3 == 0 { 16 } else { 1 }, p, 2.6, t, if i % 3 == 0 { f } else { 0.9 }, alive * (1. - t) * 1.6);
+            o.add(if i % 3 == 0 { 16 } else { 1 }, p, 2.6, tt, if i % 3 == 0 { f } else { 0.9 }, alive * (1. - tt) * 1.6);
         } else {
-            o.add(1, p, 2.6, t, 0.2, alive * (1. - t) * 1.4);
+            o.add(1, p, 2.6, tt, 0.2, alive * (1. - tt) * 1.4);
         }
     }
+    let alive = fade * (age / 0.25).min(1.);
     let color = if inc { Vec3::new(242., 211., 147.) } else { Vec3::new(255., 150., 70.) } / 255.;
-    lights.push(Light { pos: pos + Vec3::Z * 45., radius: 220. + 160. * grow, color: color * 0.85 * alive * flicker });
+    lights.push(Light { pos: center + Vec3::Z * 45., radius: 280. + extent, color: color * 1.5 * alive * flicker });
 }
 
 /// Appends the grenade effects visible at demo time `t`.
 pub fn append(sprites: &mut Vec<Sprite>, lights: &mut Vec<Light>, d: &Demo, t: f32) {
     let tick = t as i32;
     let mut o = Out { sprites };
+    let mut spots = vec![];
     for e in d.effects.iter().filter(|e| !e.smoke && tick >= e.start) {
         let age = (t - e.start as f32) / d.hz;
         let left = (e.end as f32 - t) / d.hz;
-        let pos = Vec3::from(e.pos);
-        // The scorch mark outlives the fire.
-        let scorch = 0.9 * (age / 1.5).min(1.) * (1. + left / 20.).clamp(0., 1.);
-        o.axis(14, pos + Vec3::Z * 1.2, Vec3::Z, 95., age, 7., scorch);
+        // The scorch marks outlive the fire.
+        // Under live flames the ground is lit by them; the char shows once the fire dies.
+        let lit = if tick < e.end { 0.45 } else { 0.9 };
+        let scorch = lit * (age / 1.5).min(1.) * (1. + left / 20.).clamp(0., 1.);
+        if e.flames.is_empty() {
+            o.axis(14, Vec3::from(e.pos) + Vec3::Z * 1.2, Vec3::Z, 95., age, 7., scorch);
+        }
+        for (i, &(at, p)) in e.flames.iter().enumerate().take_while(|f| f.1.0 <= tick) {
+            let a = (t - at as f32) / d.hz;
+            o.axis(14, Vec3::from(p) + Vec3::Z * 1.2, Vec3::Z, 52., a, 7. + i as f32, scorch.min(lit * (a / 1.5).min(1.)));
+        }
         if tick < e.end {
-            fire(&mut o, lights, pos, age, left, e.incendiary);
+            fire(&mut o, lights, e, t, d.hz, &mut spots);
         }
     }
     let first = d.detonations.partition_point(|b| (b.0 as f32) < t - d.hz * 30.);

@@ -355,10 +355,11 @@ void main(){
         if(textured){
             // The newer incendiary sheet stores linear HDR radiance in BC6H.
             vec3 f=kind==9.?texture(incendiary,flame_uv).rgb:texture(molotov,flame_uv).rgb;
-            float t=kind==9.?f.r/(2.5+f.r):f.r;
+            // HDR incendiary: compress, then steepen so cores stay crisp and wisps fall away.
+            float t=kind==9.?pow(f.r/(1.6+f.r),1.6)*1.5:f.r;
             vec3 heat=kind==9.?vec3(1.,0.74,0.44):vec3(1.,0.49,0.18);
-            vec3 c=mix(heat,vec3(1.,0.92,0.76),smoothstep(0.18,0.85,t));
-            finalColor=vec4(c*t*a*(kind==9.?2.2:2.2),kind==9.?0.:min(1.,t*a)*0.8);
+            vec3 c=mix(heat,kind==9.?vec3(1.,0.92,0.76):vec3(1.,0.8,0.56),smoothstep(0.18,0.85,t));
+            finalColor=vec4(c*t*a*(kind==9.?2.2:1.9),kind==9.?0.:min(1.,t*a)*0.25);
             return;
         }
         // Flame: soft tongue licked upward by scrolling noise; hot core, orange body, dim tips.
