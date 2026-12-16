@@ -67,10 +67,29 @@ pub struct Lighting {
     pub exposure: f32,
     pub white: f32,
     pub fog: [f32; 4],
+    pub sunlight: Vec3,
+    pub sky_gain: f32,
+    pub correction: Option<(i32, Vec<u8>)>,
 }
 impl Lighting {
+    fn correction(post: &Value) -> Option<(i32, Vec<u8>)> {
+        if !post.get("m_bHasColorCorrection")?.as_bool()? {
+            return None;
+        }
+        let dim = post.get("m_nColorCorrectionVolumeDim")?.as_u64()?;
+        let data = post.get("m_colorCorrectionVolumeData")?.as_blob()?;
+        if !(2..=128).contains(&dim) || data.len() != 4 * (dim as usize).pow(3) {
+            return None;
+        }
+        Some((dim as i32, data.to_vec()))
+    }
+
     fn read(archive: &Archive, entities: Option<&Value>) -> Self {
-        let mut settings = Self { exposure: 1., white: 1.65, fog: [512., 9000., 1.3, 0.5] };
+        let mut settings = Self {
+            exposure: 1., white: 1.65, fog: [512., 9000., 1.3, 0.5],
+            sunlight: Vec3::new(2.5, 1.84, 1.29),
+            sky_gain: 1., correction: None,
+        };
         let Some(root) = entities else { return settings };
         let number = |v: &Value, k: &str, fallback| {
             v.get(k).and_then(Value::as_f64).map_or(fallback, |x| x as f32)
@@ -79,17 +98,24 @@ impl Lighting {
             let Some(v) = e.get("keyValues3Data").and_then(|d| d.get("values")) else { continue };
             if v.get("StartDisabled").and_then(Value::as_bool) == Some(true) { continue }
             match v.get("classname").and_then(Value::as_str) {
+                Some("light_environment") => {
+                    let color = vec3(v, "color", Vec3::new(255., 222., 189.)) / 255.;
+                    settings.sunlight = color.powf(2.2) * number(v, "brightness", 2.5)
+                        * number(v, "brightnessscale", 1.);
+                }
                 Some("post_processing_volume") if v.get("master").and_then(Value::as_bool) == Some(true) => {
                     // Fixed geometric mean avoids adapting to unrelated frames when seeking.
                     if v.get("enableexposure").and_then(Value::as_bool) == Some(true) {
                         settings.exposure = (number(v,"minexposure",1.) * number(v,"maxexposure",1.)).sqrt();
                     }
                     if let Some(path) = v.get("postprocessing").and_then(Value::as_str)
-                        && let Ok(post) = archive.kv(path)
-                        && post.get("m_bHasTonemapParams").and_then(Value::as_bool) == Some(true)
-                        && let Some(tone) = post.get("m_toneMapParams") {
-                        settings.exposure *= number(tone,"m_flExposureBias",0.).exp2();
-                        settings.white = number(tone,"m_flWhitePoint",settings.white).max(0.01);
+                        && let Ok(post) = archive.kv(path) {
+                        settings.correction = Self::correction(&post);
+                        if post.get("m_bHasTonemapParams").and_then(Value::as_bool) == Some(true)
+                            && let Some(tone) = post.get("m_toneMapParams") {
+                            settings.exposure *= number(tone,"m_flExposureBias",0.).exp2();
+                            settings.white = number(tone,"m_flWhitePoint",settings.white).max(0.01);
+                        }
                     }
                 }
                 Some("env_cubemap_fog") => {
@@ -171,7 +197,7 @@ impl Archive {
     fn light(&self, name: &str, fmt: PixelFormat) -> Result<Lightmap> {
         let tex = self.texture(&format!("maps/de_dust2/lightmaps/{name}.vtex"))?;
         ensure!(tex.format() == fmt, "Unexpected {name} encoding");
-        let mip = if tex.width() > 4096 && tex.mips().len() > 1 {
+        let mip = if fmt == PixelFormat::Bc6h && tex.width() > 4096 && tex.mips().len() > 1 {
             1
         } else {
             0
@@ -652,18 +678,25 @@ impl World {
         let cache::Mesh { vertices, indices, batches, details, .. } = mesh;
         let indirect = a.light("irradiance", PixelFormat::Bc6h)?;
         let sun = a.light("direct_light_shadows", PixelFormat::Bc7)?;
-        let lighting = Lighting::read(&a, data("vents_c").ok().as_ref());
-        eprintln!("{lighting:?}, {} normal maps", details.len());
+        let mut lighting = Lighting::read(&a, data("vents_c").ok().as_ref());
         let sky = a
             .kv("materials/skybox/sky_de_dust2.vmat")
             .ok()
             .and_then(|m| {
+                let bias: f32 = array(&m, "m_floatParams").iter()
+                    .filter(|p| matches!(p.get("m_name").and_then(Value::as_str),
+                        Some("g_flBrightnessExposureBias" | "g_flRenderOnlyExposureBias")))
+                    .filter_map(|p| p.get("m_flValue")?.as_f64().map(|x| x as f32))
+                    .sum();
+                lighting.sky_gain = bias.exp2();
                 array(&m, "m_textureParams")
                     .iter()
                     .find(|p| p.get("m_name").and_then(Value::as_str) == Some("g_tSkyTexture"))
                     .and_then(|p| p.get("m_pValue")?.as_str().map(str::to_owned))
             })
             .and_then(|path| a.cube(&path).map_err(|e| eprintln!("Sky: {e:#}")).ok());
+        eprintln!("Exposure {:.3}, sky gain {:.3}, LUT {}³, {} normal maps",
+            lighting.exposure, lighting.sky_gain, lighting.correction.as_ref().map_or(0, |c| c.0), details.len());
         let colors = textures
             .par_iter()
             .enumerate()

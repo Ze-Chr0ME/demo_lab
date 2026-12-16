@@ -35,15 +35,31 @@ const GRADE: &str = r#"
 uniform vec2 tone;
 uniform vec4 fog;
 uniform vec3 camera;
-vec3 film(vec3 x){
-    return (x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14);
+uniform vec3 sunlight;
+uniform sampler3D correction;
+uniform float lut_size;
+uniform samplerCube sky;
+uniform bool has_sky;
+uniform float sky_gain;
+vec3 linearize(vec3 c){
+    return pow(max(c,vec3(0.)),vec3(2.2));
 }
 vec3 grade(vec3 linearRgb){
-    return sqrt(clamp(film(linearRgb*tone.x*0.72)/film(vec3(tone.y)),0.,1.));
+    // Dust II has almost linear midtones. Roll off only the highlights
+    // towards the volume's white point, then sample the display-space LUT.
+    vec3 x=max(linearRgb*tone.x,vec3(0.));
+    vec3 shoulder=max(x-0.65,vec3(0.));
+    x-=shoulder*shoulder/(shoulder+0.35*(tone.y-0.65)/max(0.01,tone.y-1.));
+    vec3 c=pow(clamp(x,0.,1.),vec3(1./2.2));
+    return lut_size>0. ? texture(correction,(c*(lut_size-1.)+0.5)/lut_size).rgb : c;
 }
 vec3 atmosphere(vec3 rgb,vec3 p){
     float d=clamp((distance(p,camera)-fog.x)/max(fog.y-fog.x,1.),0.,1.);
-    return mix(grade(rgb),vec3(0.91,0.87,0.80),pow(d,fog.z)*fog.w);
+    if(d>0.){
+        vec3 haze=has_sky ? textureLod(sky,p-camera,0.).rgb*sky_gain : vec3(0.85,0.78,0.7);
+        rgb=mix(rgb,haze,pow(d,fog.z)*fog.w);
+    }
+    return grade(rgb);
 }
 "#;
 const FRAG: &str = r#"#version 330 core
@@ -59,8 +75,6 @@ uniform sampler2D irradiance;
 uniform sampler2D shadows;
 uniform sampler2DShadow players;
 uniform mat4 player_light;
-uniform samplerCube sky;
-uniform bool has_sky;
 uniform mat4 inv_vp;
 out vec4 finalColor;
 float shade(sampler2DShadow map, mat4 light, vec3 p, float bias, float texel){
@@ -95,7 +109,7 @@ void main(){
             vec4 a=inv_vp*vec4(local.xy,-1.,1.), b=inv_vp*vec4(local.xy,1.,1.);
             vec3 d=normalize(b.xyz/b.w-a.xyz/a.w);
             // Valve's cube faces line up with Source's Z-up axes directly.
-            finalColor=vec4(grade(texture(sky,d).rgb*0.76),1.);
+            finalColor=vec4(grade(texture(sky,d).rgb*sky_gain),1.);
             return;
         }
         float height=smoothstep(-0.15,0.82,texcoord.x);
@@ -109,16 +123,18 @@ void main(){
         bool cutout=texcoord.z<0.;
         vec4 surface=texture(tiles,vec3(texcoord.xy,cutout?-1.-texcoord.z:texcoord.z));
         if(cutout && surface.a<0.44) discard;
-        vec3 albedo=rgb*surface.rgb;
+        vec3 albedo=linearize(rgb*surface.rgb);
+        vec3 a=dFdx(local),b=dFdy(local),n=normalize(cross(a,b));
         vec3 diffuse=vec3(color.a*color.a);
         float direct=1., specular=0., relief=0.;
         if(light.x>0.){
-            direct=texture(shadows,light).r*shade(players,player_light,local,0.0004,1./2048.);
-            diffuse=vec3(0.12)+min(texture(irradiance,light).rgb,vec3(3.))*0.84;
+            // Dust II's bakedshadowindex 0 stores linear occlusion (1 = blocked).
+            // The unsigned BC6H irradiance already includes sky and bounced light.
+            direct=(1.-texture(shadows,light).r)*shade(players,player_light,local,0.0004,1./2048.);
+            diffuse=texture(irradiance,light).rgb;
         }
         if(detail>=0.){
             // Derivative cotangent frame supports the map's split streams and mirrored UVs.
-            vec3 a=dFdx(local),b=dFdy(local),n=normalize(cross(a,b));
             vec2 u=dFdx(texcoord.xy),v=dFdy(texcoord.xy);
             vec3 x=cross(b,n),y=cross(n,a);
             vec3 t=x*u.x+y*v.x,bt=x*u.y+y*v.y;
@@ -132,9 +148,9 @@ void main(){
             specular=pow(max(dot(m,h),0.),mix(9.,110.,gloss*gloss))
                      *(0.025+0.26*gloss)*max(dot(m,sun),0.)*direct;
         }
-        if(light.x>0.) diffuse+=vec3(0.98,0.88,0.75)*max(0.,color.a+relief)*direct;
+        if(light.x>0.) diffuse+=sunlight*max(0.,dot(n,sun)+relief)*direct;
         else diffuse*=max(0.2,1.+relief);
-        rgb=albedo*albedo*diffuse+specular;
+        rgb=albedo*diffuse+specular;
     }
     finalColor=vec4(atmosphere(rgb,local),1.);
 }"#;
@@ -191,8 +207,8 @@ void main(){
     vec3 lift=world+nn*1.5;
     float lit=shade(statics,static_light,lift,0.0006,1./4096.)*shade(players,player_light,lift,0.0008,1./2048.);
     float sky=0.5+0.5*nn.z;
-    vec3 light=mix(vec3(0.30,0.28,0.26),vec3(0.52,0.58,0.66),sky)+vec3(0.94,0.84,0.71)*max(dot(nn,sun),0.)*0.9*lit;
-    finalColor=vec4(atmosphere(surface.rgb*surface.rgb*light,world),1.);
+    vec3 light=mix(vec3(0.30,0.28,0.26),vec3(0.52,0.58,0.66),sky)+sunlight*max(dot(nn,sun),0.)*lit;
+    finalColor=vec4(atmosphere(linearize(surface.rgb)*light,world),1.);
 }"#;
 
 fn link(g: &gl::Context, vert: &str, frag: &str) -> Result<gl::Program> {
@@ -463,6 +479,7 @@ pub struct Renderer {
     map_inv_vp: gl::UniformLocation,
     cameras: [gl::UniformLocation; 2],
     sky: Option<gl::Texture>,
+    correction: Option<gl::Texture>,
     pub models: Library,
     pub surfaces: crate::surfaces::Surfaces,
     program: gl::Program,
@@ -518,6 +535,12 @@ impl Renderer {
                 g.uniform_2_f32(g.get_uniform_location(program,"tone").as_ref(),l.exposure,l.white);
                 g.uniform_4_f32_slice(g.get_uniform_location(program,"fog").as_ref(),&l.fog);
                 g.uniform_3_f32_slice(g.get_uniform_location(program,"sun").as_ref(),&SUN.to_array());
+                g.uniform_3_f32_slice(g.get_uniform_location(program,"sunlight").as_ref(),&l.sunlight.to_array());
+                g.uniform_1_i32(g.get_uniform_location(program,"sky").as_ref(), 5);
+                g.uniform_1_i32(g.get_uniform_location(program,"has_sky").as_ref(), world.sky.is_some() as i32);
+                g.uniform_1_f32(g.get_uniform_location(program,"sky_gain").as_ref(), l.sky_gain);
+                g.uniform_1_i32(g.get_uniform_location(program,"correction").as_ref(), 6);
+                g.uniform_1_f32(g.get_uniform_location(program,"lut_size").as_ref(), l.correction.as_ref().map_or(0., |c| c.0 as f32));
                 Ok(program)
             };
             let program = lit_program(VERT, FRAG)?;
@@ -776,7 +799,15 @@ impl Renderer {
             g.uniform_1_i32(g.get_uniform_location(program, "players").as_ref(), 4);
             let map_player_light = g.get_uniform_location(program, "player_light").unwrap();
             let map_inv_vp = g.get_uniform_location(program, "inv_vp").unwrap();
-            g.uniform_1_i32(g.get_uniform_location(program, "sky").as_ref(), 5);
+            let correction = if let Some((dim, data)) = world.lighting.correction {
+                let t = create(gl::TEXTURE_3D, "correction", 6)?;
+                g.tex_image_3d(gl::TEXTURE_3D, 0, gl::RGBA8 as i32, dim, dim, dim, 0,
+                    gl::RGBA, gl::UNSIGNED_BYTE, Some(&data));
+                g.tex_parameter_i32(gl::TEXTURE_3D, gl::TEXTURE_MIN_FILTER, gl::LINEAR as i32);
+                Some(t)
+            } else {
+                None
+            };
             let sky = match &world.sky {
                 Some(cube) => {
                     let t = g.create_texture().map_err(anyhow::Error::msg)?;
@@ -794,7 +825,6 @@ impl Renderer {
                 }
                 None => None,
             };
-            g.uniform_1_i32(g.get_uniform_location(program, "has_sky").as_ref(), sky.is_some() as i32);
             g.active_texture(gl::TEXTURE0);
             g.use_program(None);
             let err = g.get_error();
@@ -814,6 +844,7 @@ impl Renderer {
                 map_player_light,
                 map_inv_vp,
                 sky,
+                correction,
                 models: world.models.library,
                 surfaces: world.surfaces,
                 program,
@@ -974,6 +1005,10 @@ impl Renderer {
             if let Some(sky) = self.sky {
                 g.active_texture(gl::TEXTURE5);
                 g.bind_texture(gl::TEXTURE_CUBE_MAP, Some(sky));
+            }
+            if let Some(lut) = self.correction {
+                g.active_texture(gl::TEXTURE6);
+                g.bind_texture(gl::TEXTURE_3D, Some(lut));
             }
             g.use_program(Some(self.skin.program));
             g.uniform_3_f32_slice(Some(&self.cameras[1]),&v.eye.to_array());
