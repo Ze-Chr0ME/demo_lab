@@ -1,0 +1,274 @@
+//! CS2 spectator X-ray: every living player gets a soft team-colored glow around its
+//! silhouette, drawn through walls, and the parts hidden behind the map are darkened.
+//! Measured on CS2 frames at 1600x900: the glow peaks at the silhouette edge and fades
+//! out over about 14 px; hidden body parts are about 35 % darker than the wall in front.
+use crate::models::Draw;
+use anyhow::{Result, ensure};
+use eframe::glow::{self as gl, HasContext};
+use glam::Mat4;
+use std::sync::Mutex;
+
+const FRAG: &str = r#"#version 330 core
+in vec3 texcoord;
+in vec3 n;
+in vec3 world;
+uniform sampler2DArray tiles;
+uniform sampler2D mask;
+uniform int mode;
+uniform vec3 color;
+uniform ivec2 origin;
+out vec4 o;
+void main(){
+    if(texcoord.z<0. && texture(tiles,vec3(texcoord.xy,-1.-texcoord.z)).a<0.44) discard;
+    if(mode==0){ o=vec4(color,gl_FragCoord.z); return; }
+    // Only the nearest player surface: a body never darkens itself.
+    if(gl_FragCoord.z>texelFetch(mask,ivec2(gl_FragCoord.xy)-origin,0).a+1e-6) discard;
+    o=vec4(vec3(0.64),1.);
+}"#;
+const QUAD: &str = r#"#version 330 core
+void main(){ vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2); gl_Position=vec4(p*2.-1.,0.,1.); }"#;
+const DOWN: &str = r#"#version 330 core
+uniform sampler2D mask;
+out vec4 o;
+vec4 at(ivec2 p){ vec3 c=texelFetch(mask,p,0).rgb; return vec4(c,dot(c,vec3(1))>0.?1.:0.); }
+void main(){
+    ivec2 p=ivec2(gl_FragCoord.xy)*2;
+    o=(at(p)+at(p+ivec2(1,0))+at(p+ivec2(0,1))+at(p+ivec2(1,1)))*0.25;
+}"#;
+const BLUR: &str = r#"#version 330 core
+uniform sampler2D src;
+uniform vec2 step;
+uniform float w[13];
+out vec4 o;
+void main(){
+    vec2 uv=gl_FragCoord.xy/vec2(textureSize(src,0));
+    vec4 s=texture(src,uv)*w[0];
+    for(int i=1;i<13;i++) s+=(texture(src,uv+step*float(i))+texture(src,uv-step*float(i)))*w[i];
+    o=s;
+}"#;
+const COMPOSITE: &str = r#"#version 330 core
+uniform sampler2D blurred;
+uniform sampler2D mask;
+uniform ivec2 origin;
+uniform vec2 size;
+out vec4 o;
+void main(){
+    vec2 local=gl_FragCoord.xy-vec2(origin);
+    vec4 b=texture(blurred,local/size);
+    bool inside=dot(texelFetch(mask,ivec2(local),0).rgb,vec3(1))>0.;
+    if(inside || b.a<0.004) discard;
+    o=vec4(b.rgb/b.a,clamp(b.a*2.1,0.,1.));
+}"#;
+
+struct Targets {
+    size: (i32, i32),
+    mask: (gl::Framebuffer, gl::Texture, gl::Renderbuffer),
+    half: [(gl::Framebuffer, gl::Texture); 2],
+}
+pub struct Glow {
+    models: gl::Program,
+    down: gl::Program,
+    blur: gl::Program,
+    composite: gl::Program,
+    empty: gl::VertexArray,
+    u: [gl::UniformLocation; 6],
+    targets: Mutex<Option<Targets>>,
+}
+
+fn link(g: &gl::Context, vert: &str, frag: &str) -> Result<gl::Program> {
+    unsafe {
+        let program = g.create_program().map_err(anyhow::Error::msg)?;
+        for (kind, src) in [(gl::VERTEX_SHADER, vert), (gl::FRAGMENT_SHADER, frag)] {
+            let s = g.create_shader(kind).map_err(anyhow::Error::msg)?;
+            g.shader_source(s, src);
+            g.compile_shader(s);
+            ensure!(g.get_shader_compile_status(s), "{}", g.get_shader_info_log(s));
+            g.attach_shader(program, s);
+            g.delete_shader(s);
+        }
+        g.link_program(program);
+        ensure!(g.get_program_link_status(program), "{}", g.get_program_info_log(program));
+        Ok(program)
+    }
+}
+
+/// Gaussian weights for the half-resolution blur (sigma 3.5 half-res texels).
+fn weights() -> [f32; 13] {
+    let mut w = [0.; 13];
+    for (i, x) in w.iter_mut().enumerate() {
+        *x = (-(i as f32).powi(2) / (2. * 3.5f32.powi(2))).exp();
+    }
+    let sum = w[0] + 2. * w[1..].iter().sum::<f32>();
+    w.map(|x| x / sum)
+}
+
+impl Glow {
+    pub fn new(g: &gl::Context, skin_vert: &str) -> Result<Self> {
+        unsafe {
+            let models = link(g, skin_vert, FRAG)?;
+            g.use_program(Some(models));
+            g.uniform_1_i32(g.get_uniform_location(models, "tiles").as_ref(), 0);
+            g.uniform_1_i32(g.get_uniform_location(models, "mask").as_ref(), 7);
+            g.uniform_matrix_4_f32_slice(g.get_uniform_location(models, "model").as_ref(), false, &Mat4::IDENTITY.to_cols_array());
+            let down = link(g, QUAD, DOWN)?;
+            g.use_program(Some(down));
+            g.uniform_1_i32(g.get_uniform_location(down, "mask").as_ref(), 7);
+            let blur = link(g, QUAD, BLUR)?;
+            g.use_program(Some(blur));
+            g.uniform_1_i32(g.get_uniform_location(blur, "src").as_ref(), 7);
+            g.uniform_1_f32_slice(g.get_uniform_location(blur, "w[0]").or_else(|| g.get_uniform_location(blur, "w")).as_ref(), &weights());
+            let composite = link(g, QUAD, COMPOSITE)?;
+            g.use_program(Some(composite));
+            g.uniform_1_i32(g.get_uniform_location(composite, "blurred").as_ref(), 7);
+            g.uniform_1_i32(g.get_uniform_location(composite, "mask").as_ref(), 8);
+            g.use_program(None);
+            let at = |p, n| g.get_uniform_location(p, n).unwrap();
+            Ok(Self {
+                u: [at(models, "vp"), at(models, "bones[0]"), at(models, "mode"), at(models, "color"), at(models, "origin"), at(blur, "step")],
+                empty: g.create_vertex_array().map_err(anyhow::Error::msg)?,
+                targets: Mutex::new(None),
+                models,
+                down,
+                blur,
+                composite,
+            })
+        }
+    }
+
+    unsafe fn targets(g: &gl::Context, w: i32, h: i32) -> Targets {
+        unsafe {
+            let texture = |w: i32, h: i32, format: u32, filter: u32| {
+                let t = g.create_texture().unwrap();
+                g.bind_texture(gl::TEXTURE_2D, Some(t));
+                g.tex_image_2d(gl::TEXTURE_2D, 0, format as i32, w, h, 0, gl::RGBA, gl::FLOAT, None);
+                for (k, v) in [(gl::TEXTURE_MIN_FILTER, filter), (gl::TEXTURE_MAG_FILTER, filter), (gl::TEXTURE_WRAP_S, gl::CLAMP_TO_EDGE), (gl::TEXTURE_WRAP_T, gl::CLAMP_TO_EDGE)] {
+                    g.tex_parameter_i32(gl::TEXTURE_2D, k, v as i32);
+                }
+                let f = g.create_framebuffer().unwrap();
+                g.bind_framebuffer(gl::FRAMEBUFFER, Some(f));
+                g.framebuffer_texture_2d(gl::FRAMEBUFFER, gl::COLOR_ATTACHMENT0, gl::TEXTURE_2D, Some(t), 0);
+                (f, t)
+            };
+            let (fbo, color) = texture(w, h, gl::RGBA32F, gl::NEAREST);
+            let depth = g.create_renderbuffer().unwrap();
+            g.bind_renderbuffer(gl::RENDERBUFFER, Some(depth));
+            g.renderbuffer_storage(gl::RENDERBUFFER, gl::DEPTH_COMPONENT24, w, h);
+            g.framebuffer_renderbuffer(gl::FRAMEBUFFER, gl::DEPTH_ATTACHMENT, gl::RENDERBUFFER, Some(depth));
+            let (hw, hh) = ((w + 1) / 2, (h + 1) / 2);
+            Targets {
+                size: (w, h),
+                mask: (fbo, color, depth),
+                half: [texture(hw, hh, gl::RGBA16F, gl::LINEAR), texture(hw, hh, gl::RGBA16F, gl::LINEAR)],
+            }
+        }
+    }
+
+    /// Call after the opaque world and players, with the skinning VAO bound state free.
+    /// Leaves `fbo` bound with the caller's viewport and no blending.
+    pub unsafe fn draw(&self, g: &gl::Context, fbo: Option<gl::Framebuffer>, skin_vao: gl::VertexArray, vp: Mat4, draws: &[Draw]) {
+        if !draws.iter().any(|d| d.glow.is_some()) {
+            return;
+        }
+        unsafe {
+            let mut viewport = [0i32; 4];
+            g.get_parameter_i32_slice(gl::VIEWPORT, &mut viewport);
+            let [x, y, w, h] = viewport;
+            if w <= 0 || h <= 0 {
+                return;
+            }
+            let scissor = g.is_enabled(gl::SCISSOR_TEST);
+            g.disable(gl::SCISSOR_TEST);
+            let mut guard = self.targets.lock().unwrap();
+            if guard.as_ref().is_some_and(|t| t.size != (w, h)) {
+                let t = guard.take().unwrap();
+                g.delete_framebuffer(t.mask.0);
+                g.delete_texture(t.mask.1);
+                g.delete_renderbuffer(t.mask.2);
+                for (f, tex) in t.half {
+                    g.delete_framebuffer(f);
+                    g.delete_texture(tex);
+                }
+            }
+            let t = guard.get_or_insert_with(|| Self::targets(g, w, h));
+            // 1. Nearest player surface per pixel: team color and depth.
+            g.bind_framebuffer(gl::FRAMEBUFFER, Some(t.mask.0));
+            g.viewport(0, 0, w, h);
+            g.clear_color(0., 0., 0., 1.);
+            g.clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+            g.enable(gl::DEPTH_TEST);
+            g.depth_func(gl::LESS);
+            g.depth_mask(true);
+            g.disable(gl::BLEND);
+            g.disable(gl::CULL_FACE);
+            g.use_program(Some(self.models));
+            g.bind_vertex_array(Some(skin_vao));
+            g.uniform_matrix_4_f32_slice(Some(&self.u[0]), false, &vp.to_cols_array());
+            g.uniform_2_i32(Some(&self.u[4]), x, y);
+            let models = |mode: i32| {
+                g.uniform_1_i32(Some(&self.u[2]), mode);
+                for d in draws {
+                    let Some(c) = d.glow else { continue };
+                    g.uniform_3_f32(Some(&self.u[3]), c[0], c[1], c[2]);
+                    g.uniform_matrix_4_f32_slice(Some(&self.u[1]), false, bytemuck::cast_slice(&d.matrices));
+                    g.draw_elements(gl::TRIANGLES, d.count, gl::UNSIGNED_INT, d.first * 4);
+                }
+            };
+            models(0);
+            // 2. Darken the hidden parts in the scene: scene depth in front of the body.
+            g.bind_framebuffer(gl::FRAMEBUFFER, fbo);
+            g.viewport(x, y, w, h);
+            g.active_texture(gl::TEXTURE7);
+            g.bind_texture(gl::TEXTURE_2D, Some(t.mask.1));
+            g.depth_func(gl::GREATER);
+            g.depth_mask(false);
+            g.enable(gl::BLEND);
+            g.blend_func(gl::ZERO, gl::SRC_COLOR);
+            models(1);
+            g.depth_func(gl::LESS);
+            g.disable(gl::DEPTH_TEST);
+            g.disable(gl::BLEND);
+            // 3. Half-resolution coverage, blurred horizontally then vertically.
+            g.bind_vertex_array(Some(self.empty));
+            let (hw, hh) = ((w + 1) / 2, (h + 1) / 2);
+            g.viewport(0, 0, hw, hh);
+            g.bind_framebuffer(gl::FRAMEBUFFER, Some(t.half[0].0));
+            g.use_program(Some(self.down));
+            g.draw_arrays(gl::TRIANGLES, 0, 3);
+            g.use_program(Some(self.blur));
+            for (i, step) in [[1. / hw as f32, 0.], [0., 1. / hh as f32]].into_iter().enumerate() {
+                g.bind_framebuffer(gl::FRAMEBUFFER, Some(t.half[1 - i].0));
+                g.bind_texture(gl::TEXTURE_2D, Some(t.half[i].1));
+                g.uniform_2_f32(Some(&self.u[5]), step[0], step[1]);
+                g.draw_arrays(gl::TRIANGLES, 0, 3);
+            }
+            // 4. Glow outside the silhouettes, over the scene and through walls.
+            g.bind_framebuffer(gl::FRAMEBUFFER, fbo);
+            g.viewport(x, y, w, h);
+            if scissor {
+                g.enable(gl::SCISSOR_TEST);
+            }
+            g.bind_texture(gl::TEXTURE_2D, Some(t.half[0].1));
+            g.active_texture(gl::TEXTURE8);
+            g.bind_texture(gl::TEXTURE_2D, Some(t.mask.1));
+            g.use_program(Some(self.composite));
+            g.uniform_2_i32(g.get_uniform_location(self.composite, "origin").as_ref(), x, y);
+            g.uniform_2_f32(g.get_uniform_location(self.composite, "size").as_ref(), w as f32, h as f32);
+            g.enable(gl::BLEND);
+            g.blend_func(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+            g.draw_arrays(gl::TRIANGLES, 0, 3);
+            g.disable(gl::BLEND);
+            g.enable(gl::DEPTH_TEST);
+            g.depth_mask(true);
+            g.active_texture(gl::TEXTURE0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn blur_weights_are_normalized() {
+        let w = super::weights();
+        assert!((w[0] + 2. * w[1..].iter().sum::<f32>() - 1.).abs() < 1e-5);
+    }
+}

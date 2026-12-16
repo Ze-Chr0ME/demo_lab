@@ -748,7 +748,7 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                 let mut dynamic = Vec::with_capacity(3);
                 let smokes = actors::smokes(&self.d,self.t);
                 let smoked = smokes.iter().any(|m| m.contains(eye));
-                let draws=renderer.models.draws(&self.d,self.t,&poses,self.free.is_none().then_some(self.player),eye);
+                let draws=renderer.models.draws(&self.d,self.t,&poses,self.free.is_none().then_some(self.player),Some(self.player),eye);
                 // Fill only untouched depth pixels with a horizon gradient.
                 let slope = (vfov * 0.5).tan() * forward.truncate().length();
                 for [x, y] in [[-1., -1.], [3., -1.], [-1., 3.]] {

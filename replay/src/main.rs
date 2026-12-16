@@ -3,6 +3,7 @@ mod impacts;
 mod anim;
 mod models;
 mod demo;
+mod glow;
 mod render;
 mod sound;
 mod surfaces;

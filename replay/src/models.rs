@@ -19,6 +19,8 @@ struct Binding{
 struct Mesh {first:i32,count:i32,bones:Vec<Binding>}
 pub struct Draw {
     pub first:i32,pub count:i32,pub matrices:Vec<[f32;16]>,pub view:bool,
+    /// Spectator X-ray glow color (living players other than the first-person POV).
+    pub glow:Option<[f32;3]>,
     center: Vec3,
     radius: f32,
 }
@@ -81,7 +83,7 @@ impl Mesh{
         if matrices.is_empty(){matrices.push(base.to_cols_array())}
         // Animated bodies can fall a full body length away from the root.
         let radius = if self.bones.len() > 48 { 128. } else { 72. };
-        Draw{first:self.first,count:self.count,matrices,view,center:base.w_axis.truncate(),radius}
+        Draw{first:self.first,count:self.count,matrices,view,glow:None,center:base.w_axis.truncate(),radius}
     }
 }
 struct Agent{body:Mesh,hands:Mesh}
@@ -374,7 +376,8 @@ impl Library{
         }
         cues.sort_by_key(|cue| cue.tick);
     }
-    pub fn draws(&self,d:&Demo,t:f32,poses:&[Option<Pose>],pov:Option<usize>,eye:Vec3)->Vec<Draw>{
+    /// `observed`: the spectated player, who gets no X-ray glow even in a free camera (as in CS2).
+    pub fn draws(&self,d:&Demo,t:f32,poses:&[Option<Pose>],pov:Option<usize>,observed:Option<usize>,eye:Vec3)->Vec<Draw>{
         let mut draws=Vec::with_capacity(2*poses.len());
         let tick=t as i32;
         let recent=d.shots.partition_point(|s|s.0<=tick);
@@ -427,6 +430,12 @@ impl Library{
             if let Some(item)=item{
                 let secondary=action.and_then(|(a,f)|a.secondary.as_ref().map(|(r,c)|r.global(&c.pose(f)))).unwrap_or_default();
                 draws.push(item.mesh.draw(base*globals[skel.slot],&secondary,first));
+            }
+            if !first && Some(i)!=observed{
+                // CS2 X-ray edge colors measured at the silhouette (1600x900 reference frames).
+                let glow=if p.ct{[0.745,0.898,0.996]}else{[0.96,0.878,0.45]};
+                let n=draws.len();
+                for d in &mut draws[n-1-item.is_some() as usize..]{d.glow=Some(glow);}
             }
         }
         self.bodies(d,t,poses,&mut draws);
