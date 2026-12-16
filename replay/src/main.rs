@@ -69,8 +69,8 @@ struct App {
     view: Option<Viewer>,
     benchmark: bool,
     started: Instant,
-    /// Tick and player (SteamID64) to open the first demo at, from --tick / --player.
-    start: Option<(Option<f32>, Option<u64>)>,
+    /// Tick and player (SteamID64 or name) to open the first demo at, from --tick / --player.
+    start: Option<(Option<f32>, Option<String>)>,
 }
 impl App {
     fn open(&mut self, path: PathBuf, ctx: &egui::Context) {
@@ -141,7 +141,7 @@ impl eframe::App for App {
                         view.prepare_scene(renderer);
                     }
                     if let Some((tick, player)) = self.start.take() {
-                        view.start_at(tick, player)
+                        view.start_at(tick, player.as_deref())
                     }
                     Ok(view)
                 }) {
@@ -217,7 +217,7 @@ fn main() -> eframe::Result {
     let mut benchmark = false;
     // --window-pos X,Y (or DUST_REPLAY_POS) places the window, e.g. on a second monitor.
     let mut pos = std::env::var("DUST_REPLAY_POS").ok();
-    let (mut tick, mut player) = (None, None);
+    let (mut tick, mut player, mut size) = (None, None, None);
     let mut args = std::env::args_os().skip(1);
     while let Some(a) = args.next() {
         if a == "--csgo" {
@@ -225,9 +225,15 @@ fn main() -> eframe::Result {
         } else if a == "--tick" {
             tick = args.next().and_then(|v| v.to_str()?.parse::<f32>().ok())
         } else if a == "--player" {
-            player = args.next().and_then(|v| v.to_str()?.parse::<u64>().ok())
+            player = args.next().and_then(|v| v.into_string().ok())
         } else if a == "--window-pos" {
             pos = args.next().and_then(|v| v.into_string().ok())
+        } else if a == "--size" {
+            // --size WxH: inner window size in points.
+            size = args.next().and_then(|v| {
+                let (w, h) = v.to_str()?.split_once(['x', 'X'])?;
+                Some([w.trim().parse::<f32>().ok()?, h.trim().parse::<f32>().ok()?])
+            })
         } else if a == "--benchmark" {
             benchmark = true
         } else {
@@ -236,9 +242,13 @@ fn main() -> eframe::Result {
     }
     let mut viewport = egui::ViewportBuilder::default()
         .with_drag_and_drop(true)
-        .with_inner_size([1440., 900.])
+        .with_inner_size(size.unwrap_or([1440., 900.]))
         .with_min_inner_size([940., 580.])
-        .with_active(!benchmark && std::env::var_os("DUST_AUTOPLAY").is_none());
+        .with_active(
+            !benchmark
+                && std::env::var_os("DUST_AUTOPLAY").is_none()
+                && std::env::var_os("DUST_SHOTS").is_none(),
+        );
     if let Some((x, y)) = pos.as_deref().and_then(|p| p.split_once(','))
         && let (Ok(x), Ok(y)) = (x.trim().parse::<f32>(), y.trim().parse::<f32>())
     {

@@ -49,6 +49,37 @@ pub struct Viewer {
     textures: hud::Textures,
     scores: stats::History,
     impacts: Vec<crate::impacts::Impact>,
+    shots: Option<Shots>,
+}
+/// DUST_SHOTS=<dir> with DUST_SHOT_TICKS=a,b,c: paused screenshots at fixed ticks, then exit.
+struct Shots {
+    dir: std::path::PathBuf,
+    /// Remaining ticks, next one last.
+    ticks: Vec<f32>,
+    /// Tick being captured, frames rendered at it, screenshot requested.
+    at: Option<(f32, u32, bool)>,
+}
+impl Shots {
+    fn from_env() -> Option<Self> {
+        let dir = std::path::PathBuf::from(std::env::var_os("DUST_SHOTS")?);
+        let mut ticks: Vec<f32> = std::env::var("DUST_SHOT_TICKS")
+            .ok()?
+            .split(',')
+            .filter_map(|t| t.trim().parse().ok())
+            .collect();
+        ticks.reverse();
+        let _ = std::fs::create_dir_all(&dir);
+        Some(Self { dir, ticks, at: None })
+    }
+}
+fn save_png(path: &std::path::Path, image: &egui::ColorImage) -> anyhow::Result<()> {
+    let [w, h] = image.size;
+    let rgb: Vec<u8> = image.pixels.iter().flat_map(|px| { let [r, g, b, _] = px.to_array(); [r, g, b] }).collect();
+    let mut png = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(path)?), w as u32, h as u32);
+    png.set_color(png::ColorType::Rgb);
+    png.set_depth(png::BitDepth::Eight);
+    png.write_header()?.write_image_data(&rgb)?;
+    Ok(())
 }
 impl Viewer {
     pub fn new(d: Demo, bench: bool) -> Self {
@@ -92,6 +123,7 @@ impl Viewer {
             rate: 0.,
             bench: bench.then(Vec::new),
             zoom_cuts,
+            shots: if bench { None } else { Shots::from_env() },
         }
     }
     pub fn prepare_scene(&mut self, renderer: &Renderer) {
@@ -101,12 +133,17 @@ impl Viewer {
     }
     /// Opens at a given demo tick and in a given player's eyes (DemoLab passes the moment
     /// shown in its 2D replay). Out-of-range ticks are clamped; an unknown player is ignored.
-    pub fn start_at(&mut self, tick: Option<f32>, player: Option<u64>) {
+    /// `player` is a SteamID64 or a player name (case-insensitive).
+    pub fn start_at(&mut self, tick: Option<f32>, player: Option<&str>) {
         if let Some(t) = tick {
             let first = self.d.rounds.first().map_or(0., |r| r.start as f32);
             self.t = t.clamp(first, self.d.end());
         }
-        if let Some(i) = player.and_then(|id| self.d.tracks.iter().position(|p| p.id == id)) {
+        if let Some(i) = player.and_then(|who| {
+            let id = who.parse::<u64>().ok();
+            self.d.tracks.iter().position(|p| Some(p.id) == id)
+                .or_else(|| self.d.tracks.iter().position(|p| p.name.eq_ignore_ascii_case(who)))
+        }) {
             self.player = i;
             self.free = None;
             // Staying with that player after their death is what "open in their eyes" means.
@@ -464,6 +501,7 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                 }
             });
         }
+        self.shoot(ctx);
         let dt = self.last.elapsed().as_secs_f32();
         self.last = Instant::now();
         if dt > 0. && dt < 0.1 {
@@ -790,10 +828,46 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                     }
                 }
             });
-        if self.playing || self.bench.is_some() {
+        if self.playing || self.bench.is_some() || self.shots.is_some() {
             ctx.request_repaint()
         }
         open
+    }
+    /// Steps DUST_SHOTS: seek paused to each tick (effects are evaluated at `t`, so smokes,
+    /// fires and blasts show their age), wait for the HUD and a few frames, save, then exit.
+    fn shoot(&mut self, ctx: &egui::Context) {
+        let Some(s) = &mut self.shots else { return };
+        if let Some((tick, _, true)) = s.at {
+            let image = ctx.input(|i| i.events.iter().find_map(|e| match e {
+                egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                _ => None,
+            }));
+            let Some(image) = image else { return };
+            let path = s.dir.join(format!("shot_{}.png", tick.round() as i64));
+            match save_png(&path, &image) {
+                Ok(()) => eprintln!("Saved {}", path.display()),
+                Err(e) => eprintln!("{}: {e:#}", path.display()),
+            }
+            s.at = None;
+        }
+        if s.at.is_none() {
+            let Some(tick) = s.ticks.pop() else {
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+                return;
+            };
+            s.at = Some((tick, 0, false));
+        }
+        let Some((tick, frames, requested)) = &mut s.at else { return };
+        let first = self.d.rounds.first().map_or(0., |r| r.start as f32);
+        self.t = tick.clamp(first, self.d.end());
+        self.playing = false;
+        self.free = None;
+        *frames += 1;
+        let ready = self.hud_ready && hud::font_ready();
+        if !*requested && ready && *frames > 8 {
+            *requested = true;
+            ctx.send_viewport_cmd(ViewportCommand::Screenshot);
+        }
     }
 }
 
@@ -945,11 +1019,11 @@ mod tests {
     #[test]
     fn start_at_tick_and_player() {
         let mut v = fixture();
-        v.start_at(Some(150.), Some(3));
+        v.start_at(Some(150.), Some("3"));
         assert_eq!(v.t, 150.);
         assert_eq!(v.player, 2);
         assert!(!v.auto);
-        v.start_at(Some(10.), Some(99));
+        v.start_at(Some(10.), Some("99"));
         assert_eq!(v.t, 100.);
         assert_eq!(v.player, 2);
         v.start_at(Some(1e9), None);

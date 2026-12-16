@@ -19,6 +19,7 @@ texture2ddecoder = "0.1.2"
 egui_extras = { version = "0.29.1", default-features = false, features = ["svg"] }
 lz4_flex = "0.14"
 rodio = { version = "0.19", default-features = false, features = ["wav", "symphonia-mp3"] }
+png = "0.18"
 
 [profile.release]
 opt-level = 3

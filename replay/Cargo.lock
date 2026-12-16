@@ -923,6 +923,7 @@ dependencies = [
  "glam",
  "heatel",
  "lz4_flex",
+ "png 0.18.1",
  "rayon",
  "rfd",
  "rodio",

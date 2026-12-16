@@ -120,6 +120,10 @@ pub(super) fn setup(ctx: &egui::Context, done: &mut bool, textures: &mut Texture
         FONT.store(1, std::sync::atomic::Ordering::Relaxed);
     }
 }
+/// The HUD font is in use, or the game has none to load.
+pub(super) fn font_ready() -> bool {
+    FONT.load(std::sync::atomic::Ordering::Relaxed) == 2 || ASSETS.get().is_some_and(|a| a.font.is_none())
+}
 fn font(size: f32) -> FontId {
     let named = FONT.load(std::sync::atomic::Ordering::Relaxed) == 2;
     FontId::new(size, if named { FontFamily::Name("hud".into()) } else { FontFamily::Proportional })

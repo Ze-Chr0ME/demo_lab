@@ -128,6 +128,9 @@ These environment variables are for development:
 | Variable | Effect |
 | --- | --- |
 | `--window-pos X,Y` / `DUST_REPLAY_POS` | Place the window (e.g. on a second monitor) |
+| `--size WxH` | Window inner size in points, e.g. `1600x900` |
+| `--player NAME` | Open in this player's eyes (name or SteamID64) |
+| `DUST_SHOTS=<dir>`, `DUST_SHOT_TICKS=a,b,c` | Paused True view of `--player` at each tick (effects at their age then), whole-window PNG with HUD to `<dir>/shot_<tick>.png`, then exit; window opens without focus |
 | `DUST_CAPTURE=<dir>` | Benchmark: dump 3D frames as raw RGBA |
 | `DUST_CAPTURE_UI=<dir>` | Benchmark: dump whole-window screenshots, HUD included |
 | `DUST_BENCH_CHASE=1\|top\|victim\|hit\|nade\|fire` | Benchmark behind the killer, overhead, at a body, in slow motion on hit, following grenades or looking at fire |
