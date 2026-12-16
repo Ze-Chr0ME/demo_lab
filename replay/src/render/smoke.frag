@@ -1,10 +1,10 @@
-﻿#version 330 core
+#version 330 core
 in vec3 world;
 uniform vec3 eye,center,sun;
 uniform mat4 vp,static_light;
 uniform sampler2DShadow statics;
 uniform sampler2D scene;
-uniform ivec2 viewport;
+uniform vec2 viewport;
 uniform sampler3D arrival,billows;
 uniform vec4 params;    // age, wavefront distance, remaining opacity, phase
 uniform vec4 lighting;  // ambient, direct, interior darkening, density
@@ -40,7 +40,7 @@ void main(){
     vec3 rd=normalize(world-eye), ro=eye-center;
     // Convert the sampled GL depth to distance along this ray. The 3D
     // camera uses a 1.5 .. 11000 perspective projection.
-    float depth=texelFetch(scene,ivec2(gl_FragCoord.xy)-viewport,0).x;
+    float depth=texture(scene,gl_FragCoord.xy*viewport).x;
     float end=1.5/((1.-depth*(1.-1.5/11000.))*(vp*vec4(rd,0.)).w);
     float age=params.x, spread=params.y, fade=params.z;
     float radius=min(spread+34.,248.);
@@ -67,11 +67,13 @@ void main(){
     vec3 phase=vec3(params.w,params.w*.71,-age*motion.x*.012);
     float growth=clamp(spread/180.,0.,1.);
     float tint=(1.-team)*(1.-smoothstep(8.,16.,age));
-    for(int i=0;i<122 && t<stop && T>.012;i++){
+    for(int i=0;i<122 && t<stop && T>.02;i++){
         vec3 p=ro+rd*t;
         float range=rangeAt(p);
         float edge=spread-range;
-        if(edge < -28.) { t+=stepLen*2.; continue; }
+        // Nothing is visible more than 40 units outside the wavefront. The
+        // range field grows at most ~2 per unit, so skip half the margin.
+        if(edge < -40.) { t+=max(stepLen,(-edge-40.)*.5); continue; }
         // Two moving bands from the game's Worley-Perlin volume. Its channels
         // contain different spatial frequencies and have different means.
         vec3 uv=(p+vec3(0,0,48.))/(512.*max(.45,growth));

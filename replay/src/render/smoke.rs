@@ -13,13 +13,52 @@ void main(){
     gl_Position=vp*vec4(world,1);
 }"#;
 
+const BLIT_VERT: &str = r#"#version 330 core
+out vec2 uv;
+void main(){
+    uv=vec2((gl_VertexID<<1)&2,gl_VertexID&2);
+    gl_Position=vec4(uv*2.-1.,0.,1.);
+}"#;
+// Joint bilateral upsampling: weight each reduced-resolution texel by how
+// close the depth it was traced against is to this pixel's depth, so smoke
+// does not bleed over nearer players and walls.
+const BLIT_FRAG: &str = r#"#version 330 core
+in vec2 uv;
+uniform sampler2D smoke,scene;
+out vec4 color;
+float dist(float d){ return 1./(1.-d*(1.-1.5/11000.)); }
+void main(){
+    vec2 size=vec2(textureSize(smoke,0));
+    float z=dist(texelFetch(scene,ivec2(uv*vec2(textureSize(scene,0))),0).x);
+    vec2 f=uv*size-.5, base=floor(f), w=f-base;
+    vec4 sum=vec4(0);
+    float total=0., best=1e9;
+    vec4 nearest=vec4(0);
+    for(int i=0;i<4;i++){
+        vec2 o=vec2(i&1,i>>1);
+        vec2 t=(base+o+.5)/size;
+        float dz=abs(dist(texture(scene,t).x)-z)/z;
+        vec4 c=texture(smoke,t);
+        float b=mix(1.-w.x,w.x,o.x)*mix(1.-w.y,w.y,o.y);
+        float k=b/(1e-3+dz*dz*400.);
+        sum+=c*k; total+=k;
+        if(dz<best){ best=dz; nearest=c; }
+    }
+    color=total>1e-2?sum/total:nearest;
+}"#;
+
 struct Cache {
     size: [i32; 2],
     field: Option<std::sync::Arc<[u8]>>,
+    // DUST_SMOKE_TIMING: GPU time of this pass, averaged over 120 frames.
+    timer: Option<(gl::Query, bool, u32, u64)>,
 }
 pub(super) struct Pass {
     program: gl::Program,
     vao: gl::VertexArray,
+    blit: gl::Program,
+    target: gl::Framebuffer,
+    color: gl::Texture,
     depth: gl::Texture,
     noise: gl::Texture,
     field: gl::Texture,
@@ -84,6 +123,15 @@ impl Pass {
                 gl::UNSIGNED_BYTE,
                 None,
             );
+            let target = g.create_framebuffer().map_err(anyhow::Error::msg)?;
+            let color = tex(gl::TEXTURE_2D, "smoke", 10, gl::LINEAR)?;
+            for axis in [gl::TEXTURE_WRAP_S, gl::TEXTURE_WRAP_T] {
+                g.tex_parameter_i32(gl::TEXTURE_2D, axis, gl::CLAMP_TO_EDGE as i32);
+            }
+            let blit = link(g, BLIT_VERT, BLIT_FRAG)?;
+            g.use_program(Some(blit));
+            g.uniform_1_i32(g.get_uniform_location(blit, "smoke").as_ref(), 10);
+            g.uniform_1_i32(g.get_uniform_location(blit, "scene").as_ref(), 7);
             g.active_texture(gl::TEXTURE0);
             let vao = g.create_vertex_array().map_err(anyhow::Error::msg)?;
             g.bind_vertex_array(Some(vao));
@@ -142,6 +190,9 @@ impl Pass {
             .map(|n| g.get_uniform_location(program, n).unwrap());
             Ok(Self {
                 program,
+                target,
+                color,
+                blit,
                 vao,
                 depth,
                 noise,
@@ -150,6 +201,9 @@ impl Pass {
                 cache: Mutex::new(Cache {
                     size: [0, 0],
                     field: None,
+                    timer: std::env::var_os("DUST_SMOKE_TIMING")
+                        .and_then(|_| g.create_query().ok())
+                        .map(|q| (q, false, 0, 0)),
                 }),
             })
         }
@@ -161,6 +215,7 @@ impl Pass {
         v: &View,
         [x, y, w, h]: [i32; 4],
         light: Mat4,
+        output: Option<gl::Framebuffer>,
     ) {
         if v.smokes.is_empty() || w <= 0 || h <= 0 {
             return;
@@ -181,11 +236,27 @@ impl Pass {
         });
         let mut cache = self.cache.lock().unwrap();
         unsafe {
+            if let Some((q, pending, n, total)) = &mut cache.timer {
+                if *pending {
+                    *total += g.get_query_parameter_u32(*q, gl::QUERY_RESULT) as u64;
+                    *n += 1;
+                    if *n == 120 {
+                        eprintln!("smoke pass: {:.3} ms GPU", *total as f64 / 120e6);
+                        (*n, *total) = (0, 0);
+                    }
+                }
+                g.begin_query(gl::TIME_ELAPSED, *q);
+                *pending = true;
+            }
             // Snapshot opaque depth before drawing any smoke. Testing only
             // the bounding box makes smoke show through walls and players.
             g.active_texture(gl::TEXTURE7);
             g.bind_texture(gl::TEXTURE_2D, Some(self.depth));
-            if cache.size != [w, h] {
+            // The cloud is low frequency. Accumulate all volumes into one
+            // reduced target, then bilinearly composite premultiplied RGBA.
+            let (sw, sh) = ((w + 2) / 3, (h + 2) / 3);
+            let resized = cache.size != [w, h];
+            if resized {
                 g.tex_image_2d(
                     gl::TEXTURE_2D,
                     0,
@@ -200,6 +271,34 @@ impl Pass {
                 cache.size = [w, h];
             }
             g.copy_tex_sub_image_2d(gl::TEXTURE_2D, 0, 0, 0, x, y, w, h);
+            let scissor = g.is_enabled(gl::SCISSOR_TEST);
+            g.disable(gl::SCISSOR_TEST);
+            g.bind_framebuffer(gl::FRAMEBUFFER, Some(self.target));
+            g.viewport(0, 0, sw, sh);
+            if resized {
+                g.active_texture(gl::TEXTURE10);
+                g.bind_texture(gl::TEXTURE_2D, Some(self.color));
+                g.tex_image_2d(
+                    gl::TEXTURE_2D,
+                    0,
+                    gl::RGBA8 as i32,
+                    sw,
+                    sh,
+                    0,
+                    gl::RGBA,
+                    gl::UNSIGNED_BYTE,
+                    None,
+                );
+                g.framebuffer_texture_2d(
+                    gl::FRAMEBUFFER,
+                    gl::COLOR_ATTACHMENT0,
+                    gl::TEXTURE_2D,
+                    Some(self.color),
+                    0,
+                );
+            }
+            g.clear_color(0., 0., 0., 0.);
+            g.clear(gl::COLOR_BUFFER_BIT);
             g.active_texture(gl::TEXTURE8);
             g.bind_texture(gl::TEXTURE_3D, Some(self.noise));
             g.active_texture(gl::TEXTURE9);
@@ -210,7 +309,7 @@ impl Pass {
             g.uniform_matrix_4_f32_slice(Some(&u[0]), false, &v.vp.to_cols_array());
             g.uniform_matrix_4_f32_slice(Some(&u[9]), false, &light.to_cols_array());
             g.uniform_3_f32_slice(Some(&u[3]), &v.eye.to_array());
-            g.uniform_2_i32(Some(&u[10]), x, y);
+            g.uniform_2_f32(Some(&u[10]), 1. / sw as f32, 1. / sh as f32);
             g.uniform_3_f32(Some(&u[2]), 350., 350., 216.);
             g.enable(gl::BLEND);
             g.blend_func(gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
@@ -254,11 +353,23 @@ impl Pass {
                 g.uniform_1_i32(Some(&u[8]), m.tunnels.len() as i32);
                 g.draw_arrays(gl::TRIANGLES, 0, 36);
             }
+            g.bind_framebuffer(gl::FRAMEBUFFER, output);
+            g.viewport(x, y, w, h);
+            if scissor {
+                g.enable(gl::SCISSOR_TEST);
+            }
             g.cull_face(gl::BACK);
+            g.active_texture(gl::TEXTURE10);
+            g.bind_texture(gl::TEXTURE_2D, Some(self.color));
+            g.use_program(Some(self.blit));
+            g.draw_arrays(gl::TRIANGLES, 0, 3);
             g.depth_mask(true);
             g.enable(gl::DEPTH_TEST);
             g.disable(gl::BLEND);
             g.active_texture(gl::TEXTURE0);
+            if cache.timer.is_some() {
+                g.end_query(gl::TIME_ELAPSED);
+            }
         }
     }
 }

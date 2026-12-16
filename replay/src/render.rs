@@ -884,7 +884,7 @@ impl Renderer {
                 for pass in [false, true] {
                     if pass {
                         self.draw_sprites(g, v);
-                        self.smoke.draw(g, v, viewport, self.static_light);
+                        self.smoke.draw(g, v, viewport, self.static_light, fbo);
                         g.use_program(Some(self.skin.program));
                         g.bind_vertex_array(Some(self.skin.vao));
                         g.enable(gl::CULL_FACE);
