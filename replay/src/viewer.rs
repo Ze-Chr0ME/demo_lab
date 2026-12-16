@@ -520,6 +520,7 @@ H   Cinema   ·   F11   Fullscreen";
                             * Mat4::from_rotation_z(p.yaw.to_radians())
                             * Mat4::from_rotation_y(p.pitch.to_radians()),
                         sync_gpu: self.bench.is_some(),
+                        smokes: actors::smokes(&self.d, self.t),
                         capture: self.bench.as_ref().filter(|s| s.len() % 90 == 60).and_then(|s| {
                             let dir = std::env::var_os("DUST_CAPTURE")?;
                             Some(std::path::Path::new(&dir).join(format!("frame{}.rgba", s.len())))

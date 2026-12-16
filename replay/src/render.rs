@@ -163,6 +163,74 @@ fn link(g: &gl::Context, vert: &str, frag: &str) -> Result<gl::Program> {
     }
 }
 
+const SMOKE_VERT: &str = r#"#version 330 core
+layout(location=0) in vec3 corner;
+uniform mat4 vp;
+uniform vec3 center;
+uniform vec3 radii;
+out vec3 world;
+void main(){
+    world=center+corner*radii;
+    gl_Position=vp*vec4(world,1);
+}"#;
+const SMOKE_FRAG: &str = r#"#version 330 core
+in vec3 world;
+uniform vec3 eye;
+uniform vec3 center;
+uniform vec3 radii;
+uniform vec3 sun;
+uniform float age;
+uniform float seed;
+out vec4 finalColor;
+float hash(vec3 p){ p=fract(p*0.3183099+0.1); p*=17.; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
+float noise(vec3 x){
+    vec3 i=floor(x), f=fract(x); f=f*f*(3.-2.*f);
+    return mix(mix(mix(hash(i),hash(i+vec3(1,0,0)),f.x),mix(hash(i+vec3(0,1,0)),hash(i+vec3(1,1,0)),f.x),f.y),
+               mix(mix(hash(i+vec3(0,0,1)),hash(i+vec3(1,0,1)),f.x),mix(hash(i+vec3(0,1,1)),hash(i+vec3(1,1,1)),f.x),f.y),f.z);
+}
+float fbm(vec3 p){ float a=0.5,s=0.; for(int i=0;i<4;i++){ s+=a*noise(p); p=p*2.03+vec3(1.7,9.2,3.1); a*=0.5; } return s; }
+void main(){
+    // March the smoke ellipsoid in its unit-sphere space, from the camera through this pixel.
+    vec3 ro=(eye-center)/radii, d=(world-eye)/radii;
+    float a=dot(d,d), b=2.*dot(ro,d), c=dot(ro,ro)-1., disc=b*b-4.*a*c;
+    if(disc<=0.) discard;
+    float s=sqrt(disc), t0=max((-b-s)/(2.*a),0.), t1=(-b+s)/(2.*a);
+    if(t1<=t0) discard;
+    const int N=28;
+    float len=length(world-eye)*(t1-t0)/float(N);
+    float T=1.; vec3 acc=vec3(0);
+    for(int i=0;i<N;i++){
+        float t=t0+(t1-t0)*(float(i)+0.5)/float(N);
+        vec3 p=eye+(world-eye)*t, q=(p-center)/radii;
+        float n=fbm(p*0.03+vec3(seed,seed*0.7,-age*0.10));
+        // Noise-displaced boundary gives the billowing CS2 silhouette.
+        float r=length(q)+(n-0.5)*0.5;
+        float shape=smoothstep(0.98,0.80,r)*smoothstep(-0.75,-0.55,q.z);
+        float dens=shape*(0.6+0.8*n);
+        float sigma=dens*0.16;
+        float k=exp(-sigma*len);
+        float up=clamp(q.z*0.5+0.5,0.,1.);
+        vec3 col=vec3(0.74,0.73,0.70)*(0.50+0.38*up+0.22*max(dot(normalize(q),sun),0.))*(0.82+0.3*n);
+        acc+=T*(1.-k)*col;
+        T*=k;
+        if(T<0.02) break;
+    }
+    float haze=smoothstep(500.,4700.,1./gl_FragCoord.w)*0.43;
+    float alpha=1.-T;
+    finalColor=vec4(mix(acc,vec3(0.91,0.87,0.80)*alpha,haze),alpha);
+}"#;
+pub struct SmokeVolume {
+    pub center: Vec3,
+    pub radii: Vec3,
+    pub age: f32,
+    pub seed: f32,
+}
+struct Smoke {
+    program: gl::Program,
+    vao: gl::VertexArray,
+    u: [gl::UniformLocation; 6],
+}
+
 struct Skin {
     program: gl::Program,
     vp: gl::UniformLocation,
@@ -185,6 +253,7 @@ struct Shadow {
 }
 pub struct Renderer {
     skin: Skin,
+    smoke: Smoke,
     /// Map depth from the sun, rendered once, used only to shade dynamic models.
     statics: Shadow,
     static_light: Mat4,
@@ -213,6 +282,7 @@ pub struct View {
     pub hands_model: Mat4,
     /// Debug: write this frame's pixels (u32 w, u32 h, RGBA rows bottom-up) to the path.
     pub capture: Option<std::path::PathBuf>,
+    pub smokes: Vec<SmokeVolume>,
 }
 
 fn planes(m: Mat4) -> [Vec4; 6] {
@@ -395,6 +465,39 @@ impl Renderer {
                     vao,
                 }
             };
+            let smoke = {
+                let program = link(g, SMOKE_VERT, SMOKE_FRAG)?;
+                g.use_program(Some(program));
+                g.uniform_3_f32(g.get_uniform_location(program, "sun").as_ref(), SUN.x, SUN.y, SUN.z);
+                let vao = g.create_vertex_array().map_err(anyhow::Error::msg)?;
+                g.bind_vertex_array(Some(vao));
+                let buf = g.create_buffer().map_err(anyhow::Error::msg)?;
+                g.bind_buffer(gl::ARRAY_BUFFER, Some(buf));
+                let mut cube = Vec::with_capacity(108);
+                for axis in 0..3 {
+                    for sign in [-1f32, 1.] {
+                        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+                        let corner = |a: f32, b: f32| {
+                            let mut p = [0f32; 3];
+                            p[axis] = sign;
+                            p[u] = a;
+                            p[v] = b;
+                            p
+                        };
+                        let quad = [corner(-1., -1.), corner(1., -1.), corner(1., 1.), corner(-1., 1.)];
+                        let order = if sign > 0. { [0, 1, 2, 0, 2, 3] } else { [0, 2, 1, 0, 3, 2] };
+                        for i in order {
+                            cube.extend(quad[i]);
+                        }
+                    }
+                }
+                g.buffer_data_u8_slice(gl::ARRAY_BUFFER, bytemuck::cast_slice(&cube), gl::STATIC_DRAW);
+                g.enable_vertex_attrib_array(0);
+                g.vertex_attrib_pointer_f32(0, 3, gl::FLOAT, false, 12, 0);
+                g.bind_vertex_array(None);
+                let u = ["vp", "center", "radii", "eye", "age", "seed"].map(|n| g.get_uniform_location(program, n).unwrap());
+                Smoke { program, vao, u }
+            };
             let shadow = |size: i32| -> Result<Shadow> {
                 let depth = g.create_texture().map_err(anyhow::Error::msg)?;
                 g.bind_texture(gl::TEXTURE_2D, Some(depth));
@@ -436,6 +539,7 @@ impl Renderer {
             );
             Ok(Arc::new(Self {
                 skin,
+                smoke,
                 statics,
                 static_light,
                 static_ready: false.into(),
@@ -489,6 +593,37 @@ impl Renderer {
             }
             g.disable(gl::POLYGON_OFFSET_FILL);
             g.color_mask(true, true, true, true);
+        }
+    }
+    unsafe fn draw_smokes(&self, g: &gl::Context, v: &View) {
+        if v.smokes.is_empty() {
+            return;
+        }
+        let mut order: Vec<_> = v.smokes.iter().collect();
+        order.sort_by(|a, b| b.center.distance_squared(v.eye).total_cmp(&a.center.distance_squared(v.eye)));
+        unsafe {
+            let s = &self.smoke;
+            g.use_program(Some(s.program));
+            g.bind_vertex_array(Some(s.vao));
+            g.uniform_matrix_4_f32_slice(Some(&s.u[0]), false, &v.vp.to_cols_array());
+            g.uniform_3_f32(Some(&s.u[3]), v.eye.x, v.eye.y, v.eye.z);
+            g.enable(gl::BLEND);
+            g.blend_func(gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
+            g.depth_mask(false);
+            g.enable(gl::CULL_FACE);
+            for m in order {
+                // Inside the box the front faces are behind the camera: draw back faces instead.
+                let inside = ((v.eye - m.center).abs() - m.radii).max_element() < 2.;
+                g.cull_face(if inside { gl::FRONT } else { gl::BACK });
+                g.uniform_3_f32(Some(&s.u[1]), m.center.x, m.center.y, m.center.z);
+                g.uniform_3_f32(Some(&s.u[2]), m.radii.x, m.radii.y, m.radii.z);
+                g.uniform_1_f32(Some(&s.u[4]), m.age);
+                g.uniform_1_f32(Some(&s.u[5]), m.seed);
+                g.draw_arrays(gl::TRIANGLES, 0, 36);
+            }
+            g.cull_face(gl::BACK);
+            g.depth_mask(true);
+            g.disable(gl::BLEND);
         }
     }
     fn draw(&self, g: &gl::Context, fbo: Option<gl::Framebuffer>, v: &View) {
@@ -577,6 +712,10 @@ impl Renderer {
                 g.enable(gl::CULL_FACE);
                 for pass in [false, true] {
                     if pass {
+                        self.draw_smokes(g, v);
+                        g.use_program(Some(self.skin.program));
+                        g.bind_vertex_array(Some(self.skin.vao));
+                        g.enable(gl::CULL_FACE);
                         // Arms and weapon never clip into walls: own depth range.
                         g.clear(gl::DEPTH_BUFFER_BIT);
                     }

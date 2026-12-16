@@ -39,12 +39,24 @@ impl Shapes {
             u = v;
         }
     }
-    fn oval(&mut self, o: Vec3, r: f32, h: f32, col: [u8; 3]) {
-        let z = Vec3::Z * h;
-        self.tube(o - z, o - z * 0.52, r * 0.37, r * 0.86, col);
-        self.tube(o - z * 0.52, o + z * 0.36, r * 0.86, r, col);
-        self.tube(o + z * 0.36, o + z, r, r * 0.45, col);
-    }
+}
+/// A smoke's volume: sits on the ground, grows in over the first ~0.6 s.
+fn smoke_bounds(pos: Vec3, fade: f32) -> (Vec3, Vec3) {
+    let radii = Vec3::new(158., 158., 118.) * (0.25 + 0.75 * fade);
+    (pos + Vec3::Z * radii.z * 0.66, radii)
+}
+pub fn smokes(d: &Demo, t: f32) -> Vec<crate::render::SmokeVolume> {
+    let tick = t as i32;
+    d.effects
+        .iter()
+        .filter(|e| e.smoke && tick >= e.start && tick < e.end)
+        .map(|e| {
+            let age = (t - e.start as f32) / d.hz;
+            let fade = (age * 1.7).min(1.).min((e.end as f32 - t) / d.hz).max(0.);
+            let (center, radii) = smoke_bounds(Vec3::from(e.pos), fade);
+            crate::render::SmokeVolume { center, radii, age, seed: (e.start % 97) as f32 * 1.37 }
+        })
+        .collect()
 }
 // Transient effects are the only geometry streamed each frame.
 pub fn geometry(d:&Demo,t:f32,camera:Vec3)->(Vec<Vertex>,bool){
@@ -59,23 +71,9 @@ let mut inside = false;
         let fade = (age * 1.7).min(1.).min((e.end as f32 - t) / d.hz);
         let pos = Vec3::from(e.pos);
         if e.smoke {
-            let first = scene.0.len();
-            let center = pos + Vec3::Z * 55.;
-            inside |= ((camera - center) / Vec3::new(136., 136., 99.)).length() < fade;
-            scene.oval(center, 120. * fade, 104. * fade, [185, 184, 179]);
-            for i in 0..8 {
-                let (s, c) = (i as f32 * std::f32::consts::FRAC_PI_4 + age * 0.045).sin_cos();
-                scene.oval(
-                    center + Vec3::new(s * 74., c * 74., s * c * 26.) * fade,
-                    (69. + (age + i as f32).sin() * 5.) * fade,
-                    82. * fade,
-                    [184, 181, 173],
-                );
-            }
-            for v in &mut scene.0[first..] {
-                v.layer = -1200.;
-                v.uv = [age, (v.xyz[2] - center.z) / 104.];
-            }
+            // Drawn as a raymarched volume (render::SmokeVolume); only the inside test lives here.
+            let (center, radii) = smoke_bounds(pos, fade);
+            inside |= ((camera - center) / radii).length() < 0.62;
         } else {
             for i in 0..23 {
                 let (s, c) = (i as f32 * 2.4).sin_cos();
