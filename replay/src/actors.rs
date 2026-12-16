@@ -4,38 +4,10 @@ use crate::{
 };
 use glam::Vec3;
 
-/// Decoy pulses, tracers and muzzle flashes. Grenade blasts and fires live in grenades.rs.
+/// Tracers and muzzle flashes. Grenade effects live in grenades.rs.
 pub fn sprites(d: &Demo, t: f32) -> Vec<Sprite> {
     let tick = t as i32;
     let mut out = vec![];
-    for e in d.decoys.iter().filter(|e| e.start <= tick && tick < e.end) {
-        let pos = Vec3::from(e.pos) + Vec3::Z * 4.;
-        if let Some(at) = e.pulses(d.hz).take_while(|&n| n <= tick).last() {
-            let age = (t - at as f32) / d.hz;
-            if age < 0.09 {
-                out.push(Sprite {
-                    kind: 1,
-                    pos,
-                    axis: Vec3::ZERO,
-                    size: 17.,
-                    age,
-                    seed: 0.3,
-                    alpha: 1. - age / 0.09,
-                });
-            }
-            if age < 0.5 {
-                out.push(Sprite {
-                    kind: 2,
-                    pos: pos + Vec3::Z * age * 28.,
-                    axis: Vec3::ZERO,
-                    size: 4. + age * 14.,
-                    age,
-                    seed: (at % 67) as f32,
-                    alpha: 0.5 - age,
-                });
-            }
-        }
-    }
     // Tracers: a short bright streak racing out from each shot for a few ticks.
     let lo = d.shots.partition_point(|s| s.0 < tick - 4);
     for &(at, id) in d.shots[lo..].iter().take_while(|s| s.0 <= tick) {

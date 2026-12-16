@@ -1,4 +1,4 @@
-//! HE, fire (Molotov / incendiary), flashbang and decoy-final effects plus the dynamic lights they cast.
+//! HE, fire (Molotov / incendiary), flashbang and decoy effects plus the dynamic lights they cast.
 //! Timings, colors and light radii follow CS2's particle systems (particles/explosions_fx/explosion_hegrenade*,
 //! particles/inferno_fx/*). Everything is a pure function of demo time, so seeking is deterministic.
 //!
@@ -8,6 +8,8 @@
 //! 12 Molotov spray, 13 orange flare, 14 scorch decal, 15 spark streak, 16 teal glow.
 use crate::{demo::{Demo, Effect}, render::Sprite};
 use glam::Vec3;
+
+mod signals;
 
 /// Point light. Color is linear RGB already scaled by intensity.
 pub struct Light {
@@ -35,7 +37,7 @@ impl Out<'_> {
     }
 }
 
-/// HE explosion. `scale` shrinks it for the decoy's final pop.
+/// HE explosion.
 fn he(o: &mut Out, lights: &mut Vec<Light>, pos: Vec3, a: f32, scale: f32) {
     let c = pos + Vec3::Z * 18. * scale;
     // explosion_hegrenade_light: 0.225 s, color (255,108,34). The flash is white-hot at first.
@@ -104,17 +106,6 @@ fn he(o: &mut Out, lights: &mut Vec<Light>, pos: Vec3, a: f32, scale: f32) {
     }
     // Scorch decal.
     o.axis(14, pos + Vec3::Z * 1.5, Vec3::Z, 46. * scale, a, 3., 0.18 * (a / 0.15).min(1.) * (1. - (a - 25.) / 5.).clamp(0., 1.));
-}
-
-/// Flashbang: an instant white flare and a hard, short-lived white light.
-fn flash(o: &mut Out, lights: &mut Vec<Light>, pos: Vec3, a: f32) {
-    if a < 0.35 {
-        let k = (1. - a / 0.35).powi(2);
-        o.add(7, pos, 190. + 260. * a, 0., 0., 2.4 * k);
-        o.add(1, pos, 70. + 70. * a, 0., 1., 2. * k);
-        lights.push(Light { pos: pos + Vec3::Z * 10., radius: 600., color: Vec3::new(0.9, 0.95, 1.) * 4. * k });
-    }
-    o.add(2, pos + Vec3::Z * a * 22., 14. + a * 33., 0., 3., 0.35 * (1. - a / 0.85) * ((a - 0.08) / 0.13).clamp(0., 1.));
 }
 
 const FLAME_ALPHA: f32 = 0.42;
@@ -239,6 +230,7 @@ fn fire(o: &mut Out, lights: &mut Vec<Light>, e: &Effect, t: f32, hz: f32, spots
 pub fn append(sprites: &mut Vec<Sprite>, lights: &mut Vec<Light>, d: &Demo, t: f32) {
     let tick = t as i32;
     let mut o = Out { sprites };
+    signals::decoys(&mut o, d, t);
     let mut spots = vec![];
     for e in d.effects.iter().filter(|e| !e.smoke && tick >= e.start) {
         let age = (t - e.start as f32) / d.hz;
@@ -262,9 +254,9 @@ pub fn append(sprites: &mut Vec<Sprite>, lights: &mut Vec<Light>, d: &Demo, t: f
     for &(at, pos, kind) in d.detonations[first..].iter().take_while(|b| b.0 <= tick) {
         let a = (t - at as f32) / d.hz;
         match kind {
-            1 => flash(&mut o, lights, pos.into(), a),
+            1 => signals::flash(&mut o, lights, pos.into(), a),
             2 => he(&mut o, lights, pos.into(), a, 1.),
-            5 => he(&mut o, lights, pos.into(), a, 0.26),
+            5 => signals::final_pop(&mut o, pos.into(), a),
             _ => {}
         }
     }
