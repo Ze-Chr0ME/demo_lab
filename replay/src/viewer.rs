@@ -408,13 +408,23 @@ H   Cinema   ·   F11   Fullscreen";
                     .iter()
                     .position(|p| p.id == event.killer)
                     .unwrap_or(0);
+                let victim = std::env::var("DUST_BENCH_CHASE").is_ok_and(|v| v == "victim");
+                if victim {
+                    // Look at the body after the kill.
+                    self.t = event.tick as f32 + (i % 90) as f32 * self.d.hz / 45.;
+                }
+                let subject = if victim {
+                    self.d.tracks.iter().find(|p| p.id == event.victim).and_then(|p| p.at(event.tick as f32 - 1.))
+                } else {
+                    self.d.tracks[self.player].at(self.t)
+                };
                 if std::env::var_os("DUST_BENCH_CHASE").is_some()
-                    && let Some(mut c) = self.d.tracks[self.player].at(self.t)
+                    && let Some(mut c) = subject
                 {
                     // Debug chase camera: look at the killer's body from behind-right.
                     let (sn, cs) = c.yaw.to_radians().sin_cos();
                     let back = c.pos() - Vec3::new(cs, sn, 0.) * 95. + Vec3::new(sn, -cs, 0.) * 35.;
-                    let top = std::env::var("DUST_BENCH_CHASE").is_ok_and(|v| v == "top");
+                    let top = std::env::var("DUST_BENCH_CHASE").is_ok_and(|v| v == "top" || v == "victim");
                     c.xyz = (back + Vec3::Z * if top { 160. } else { 0. }).into();
                     c.pitch = if top { 50. } else { 14. };
                     c.yaw -= 15.;

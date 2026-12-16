@@ -125,6 +125,8 @@ impl Skeleton{
 pub struct Assets {pub buffers:Buffers,pub library:Library}
 pub struct Library {
     world:Skeleton,view:Skeleton,agents:[Agent;2],movement:Vec<Locomotion>,items:HashMap<String,Item>,
+    /// CS2's shared world-model death clips; bodies hold the last frame until round end.
+    deaths:Vec<Clip>,
 }
 
 fn variant(key:&str)->&str{
@@ -197,7 +199,12 @@ impl Assets{
             match load(){Ok(item)=>{items.insert(id.to_owned(),item);},Err(e)=>eprintln!("Skipping {id}: {e:#}")}
         }
         eprintln!("AnimGraph 2: {} item models, {} skinned vertices",items.len(),buffers.vertices.len());
-        Ok(Assets{buffers,library:Library{world,view,agents,movement,items}})
+        let deaths=["chest_a","chest_b","gut_a","gut_b","rknee_a","rknee_b","rshoulder"].iter().filter_map(|n|{
+            let path=format!("animation/anims/world/shared/death_{n}.vnmclip");
+            a.kv(&path).and_then(|v|Clip::parse(&v,world.rig.names.len())).map_err(|e|eprintln!("Skipping {path}: {e:#}")).ok()
+        }).collect::<Vec<_>>();
+        eprintln!("{} death clips",deaths.len());
+        Ok(Assets{buffers,library:Library{world,view,agents,movement,items,deaths}})
     }
 }
 impl Library{
@@ -253,7 +260,26 @@ impl Library{
                 draws.push(item.mesh.draw(base*globals[skel.slot],&secondary,first));
             }
         }
+        self.bodies(d,t,poses,&mut draws);
         draws
+    }
+    fn bodies(&self,d:&Demo,t:f32,poses:&[Option<Pose>],draws:&mut Vec<Draw>){
+        if self.deaths.is_empty(){return}
+        let tick=t as i32;
+        let start=d.rounds[d.round_at(t)].start;
+        let first=d.kills.partition_point(|k|k.tick<start);
+        let last=d.kills.partition_point(|k|k.tick<=tick);
+        for k in &d.kills[first..last.max(first)]{
+            let Some(i)=d.tracks.iter().position(|p|p.id==k.victim) else{continue};
+            if poses[i].is_some_and(|p|p.hp>0){continue}
+            let Some(p)=d.tracks[i].at(k.tick as f32-1.) else{continue};
+            let clip=&self.deaths[(k.victim as usize ^ k.tick as usize)%self.deaths.len()];
+            let phase=((t-k.tick as f32)/d.hz/clip.duration.max(0.01)).clamp(0.,0.999);
+            let pose=clip.pose(phase);
+            let globals=self.world.rig.global(&pose);
+            let base=Mat4::from_rotation_translation(Quat::from_rotation_z(p.yaw.to_radians()),p.pos());
+            draws.push(self.agents[p.ct as usize].body.draw(base,&globals,false));
+        }
     }
 }
 fn apply(base:&mut [crate::anim::Joint],layer:&[crate::anim::Joint],additive:bool,weight:f32){
