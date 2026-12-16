@@ -414,8 +414,9 @@ H   Cinema   ·   F11   Fullscreen";
                     // Debug chase camera: look at the killer's body from behind-right.
                     let (sn, cs) = c.yaw.to_radians().sin_cos();
                     let back = c.pos() - Vec3::new(cs, sn, 0.) * 95. + Vec3::new(sn, -cs, 0.) * 35.;
-                    c.xyz = back.into();
-                    c.pitch = 14.;
+                    let top = std::env::var("DUST_BENCH_CHASE").is_ok_and(|v| v == "top");
+                    c.xyz = (back + Vec3::Z * if top { 160. } else { 0. }).into();
+                    c.pitch = if top { 50. } else { 14. };
                     c.yaw -= 15.;
                     self.free = Some(c);
                 }
@@ -491,8 +492,8 @@ H   Cinema   ·   F11   Fullscreen";
                         dynamic,
                         draws,
                         hands: Mat4::perspective_rh_gl(2. * ((68_f32.to_radians() * 0.5).tan() * 0.75).atan(), rect.aspect_ratio(), 0.5, 400.)
-                            * Mat4::look_to_rh(eye, forward, Vec3::Z)
-                            * Mat4::from_translation(eye)
+                            * Mat4::look_to_rh(eye, forward, Vec3::Z),
+                        hands_model: Mat4::from_translation(eye)
                             * Mat4::from_rotation_z(p.yaw.to_radians())
                             * Mat4::from_rotation_y(p.pitch.to_radians()),
                         sync_gpu: self.bench.is_some(),

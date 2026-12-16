@@ -35,7 +35,18 @@ in vec3 local;
 uniform sampler2DArray tiles;
 uniform sampler2D irradiance;
 uniform sampler2D shadows;
+uniform sampler2DShadow players;
+uniform mat4 player_light;
 out vec4 finalColor;
+float shade(sampler2DShadow map, mat4 light, vec3 p, float bias, float texel){
+    vec4 s=light*vec4(p,1);
+    vec3 c=s.xyz*0.5+0.5;
+    if(any(lessThan(c,vec3(0)))||any(greaterThan(c,vec3(1)))) return 1.;
+    float sum=0.;
+    for(int x=-1;x<=1;x++) for(int y=-1;y<=1;y++)
+        sum+=texture(map,vec3(c.xy+vec2(x,y)*texel,c.z-bias));
+    return sum/9.;
+}
 float grain(vec3 p){
     p=fract(p*0.1031);
     p+=dot(p,p.yzx+33.33);
@@ -69,7 +80,7 @@ void main(){
         vec3 brightness=vec3(color.a);
         if(light.x>0.){
             vec3 bounce=texture(irradiance,light).rgb;
-            float sun=texture(shadows,light).r;
+            float sun=texture(shadows,light).r*shade(players,player_light,local,0.0004,1./2048.);
             brightness=sqrt(vec3(0.10)+min(bounce,vec3(2.))*0.84+vec3(0.94,0.84,0.71)*color.a*sun);
         }
         rgb*=surface.rgb*brightness;
@@ -86,28 +97,50 @@ layout(location=3) in float layer;
 layout(location=4) in uvec4 joints;
 layout(location=5) in vec4 weights;
 uniform mat4 vp;
+uniform mat4 model;
 uniform mat4 bones[128];
 out vec3 texcoord;
 out vec3 n;
+out vec3 world;
 void main(){
-    mat4 skin=bones[joints.x]*weights.x+bones[joints.y]*weights.y+bones[joints.z]*weights.z+bones[joints.w]*weights.w;
-    gl_Position=vp*(skin*vec4(position,1));
+    mat4 skin=model*(bones[joints.x]*weights.x+bones[joints.y]*weights.y+bones[joints.z]*weights.z+bones[joints.w]*weights.w);
+    vec4 w=skin*vec4(position,1);
+    world=w.xyz;
+    gl_Position=vp*w;
     n=normalize(mat3(skin)*normal);
     texcoord=vec3(uv,layer);
 }"#;
 const SKIN_FRAG: &str = r#"#version 330 core
 in vec3 texcoord;
 in vec3 n;
+in vec3 world;
 uniform sampler2DArray tiles;
 uniform vec3 sun;
+uniform bool depth_only;
+uniform sampler2DShadow statics;
+uniform sampler2DShadow players;
+uniform mat4 static_light;
+uniform mat4 player_light;
 out vec4 finalColor;
+float shade(sampler2DShadow map, mat4 light, vec3 p, float bias, float texel){
+    vec4 s=light*vec4(p,1);
+    vec3 c=s.xyz*0.5+0.5;
+    if(any(lessThan(c,vec3(0)))||any(greaterThan(c,vec3(1)))) return 1.;
+    float sum=0.;
+    for(int x=-1;x<=1;x++) for(int y=-1;y<=1;y++)
+        sum+=texture(map,vec3(c.xy+vec2(x,y)*texel,c.z-bias));
+    return sum/9.;
+}
 void main(){
     bool cutout=texcoord.z<0.;
     vec4 surface=texture(tiles,vec3(texcoord.xy,cutout?-1.-texcoord.z:texcoord.z));
     if(cutout && surface.a<0.44) discard;
+    if(depth_only){ finalColor=vec4(1); return; }
     vec3 nn=normalize(n);
+    vec3 lift=world+nn*1.5;
+    float lit=shade(statics,static_light,lift,0.0006,1./4096.)*shade(players,player_light,lift,0.0008,1./2048.);
     float sky=0.5+0.5*nn.z;
-    vec3 light=mix(vec3(0.30,0.28,0.26),vec3(0.52,0.58,0.66),sky)+vec3(0.94,0.84,0.71)*max(dot(nn,sun),0.)*0.9;
+    vec3 light=mix(vec3(0.30,0.28,0.26),vec3(0.52,0.58,0.66),sky)+vec3(0.94,0.84,0.71)*max(dot(nn,sun),0.)*0.9*lit;
     vec3 rgb=surface.rgb*sqrt(light);
     float haze=smoothstep(500.,4700.,1./gl_FragCoord.w)*0.43;
     finalColor=vec4(mix(rgb,vec3(0.91,0.87,0.80),haze),1.);
@@ -133,12 +166,32 @@ fn link(g: &gl::Context, vert: &str, frag: &str) -> Result<gl::Program> {
 struct Skin {
     program: gl::Program,
     vp: gl::UniformLocation,
+    model: gl::UniformLocation,
+    depth_only: gl::UniformLocation,
+    static_light: gl::UniformLocation,
+    player_light: gl::UniformLocation,
     bones: gl::UniformLocation,
     vao: gl::VertexArray,
 }
 
+/// Sun direction (towards the sun) from Dust II's light_environment, angles 50 43 0.
+pub const SUN: Vec3 = Vec3::new(-0.46999, -0.43828, 0.76604);
+const STATIC_SIZE: i32 = 4096;
+const PLAYER_SIZE: i32 = 2048;
+struct Shadow {
+    fbo: gl::Framebuffer,
+    depth: gl::Texture,
+    size: i32,
+}
 pub struct Renderer {
     skin: Skin,
+    /// Map depth from the sun, rendered once, used only to shade dynamic models.
+    statics: Shadow,
+    static_light: Mat4,
+    static_ready: std::sync::atomic::AtomicBool,
+    /// Player-only depth from the sun, rendered every frame.
+    players: Shadow,
+    map_player_light: gl::UniformLocation,
     pub models: Library,
     program: gl::Program,
     matrix: gl::UniformLocation,
@@ -154,8 +207,10 @@ pub struct View {
     pub eye: Vec3,
     pub dynamic: Vec<Vertex>,
     pub draws: Vec<Draw>,
-    /// Projection for first-person arms and weapon, already including the camera.
+    /// Projection for first-person arms and weapon (camera view, viewmodel FOV).
     pub hands: Mat4,
+    /// Viewmodel space to world, for lighting the arms.
+    pub hands_model: Mat4,
     /// Debug: write this frame's pixels (u32 w, u32 h, RGBA rows bottom-up) to the path.
     pub capture: Option<std::path::PathBuf>,
 }
@@ -303,7 +358,7 @@ impl Renderer {
                 let program = link(g, SKIN_VERT, SKIN_FRAG)?;
                 g.use_program(Some(program));
                 g.uniform_1_i32(g.get_uniform_location(program, "tiles").as_ref(), 0);
-                let sun = Vec3::new(-0.42, -0.38, 0.82).normalize();
+                let sun = SUN;
                 g.uniform_3_f32(g.get_uniform_location(program, "sun").as_ref(), sun.x, sun.y, sun.z);
                 let vao = g.create_vertex_array().map_err(anyhow::Error::msg)?;
                 g.bind_vertex_array(Some(vao));
@@ -327,13 +382,51 @@ impl Renderer {
                 g.bind_buffer(gl::ELEMENT_ARRAY_BUFFER, Some(g.create_buffer().map_err(anyhow::Error::msg)?));
                 g.buffer_data_u8_slice(gl::ELEMENT_ARRAY_BUFFER, bytemuck::cast_slice(&b.indices), gl::STATIC_DRAW);
                 g.bind_vertex_array(None);
+                g.uniform_1_i32(g.get_uniform_location(program, "statics").as_ref(), 3);
+                g.uniform_1_i32(g.get_uniform_location(program, "players").as_ref(), 4);
                 Skin {
                     vp: g.get_uniform_location(program, "vp").unwrap(),
+                    model: g.get_uniform_location(program, "model").unwrap(),
+                    depth_only: g.get_uniform_location(program, "depth_only").unwrap(),
+                    static_light: g.get_uniform_location(program, "static_light").unwrap(),
+                    player_light: g.get_uniform_location(program, "player_light").unwrap(),
                     bones: g.get_uniform_location(program, "bones[0]").or_else(|| g.get_uniform_location(program, "bones")).unwrap(),
                     program,
                     vao,
                 }
             };
+            let shadow = |size: i32| -> Result<Shadow> {
+                let depth = g.create_texture().map_err(anyhow::Error::msg)?;
+                g.bind_texture(gl::TEXTURE_2D, Some(depth));
+                g.tex_image_2d(gl::TEXTURE_2D, 0, gl::DEPTH_COMPONENT24 as i32, size, size, 0, gl::DEPTH_COMPONENT, gl::UNSIGNED_INT, None);
+                for (k, v) in [
+                    (gl::TEXTURE_MIN_FILTER, gl::LINEAR),
+                    (gl::TEXTURE_MAG_FILTER, gl::LINEAR),
+                    (gl::TEXTURE_WRAP_S, gl::CLAMP_TO_EDGE),
+                    (gl::TEXTURE_WRAP_T, gl::CLAMP_TO_EDGE),
+                    (gl::TEXTURE_COMPARE_MODE, gl::COMPARE_REF_TO_TEXTURE),
+                    (gl::TEXTURE_COMPARE_FUNC, gl::LEQUAL),
+                ] {
+                    g.tex_parameter_i32(gl::TEXTURE_2D, k, v as i32);
+                }
+                let fbo = g.create_framebuffer().map_err(anyhow::Error::msg)?;
+                g.bind_framebuffer(gl::FRAMEBUFFER, Some(fbo));
+                g.framebuffer_texture_2d(gl::FRAMEBUFFER, gl::DEPTH_ATTACHMENT, gl::TEXTURE_2D, Some(depth), 0);
+                g.draw_buffer(gl::NONE);
+                g.read_buffer(gl::NONE);
+                ensure!(g.check_framebuffer_status(gl::FRAMEBUFFER) == gl::FRAMEBUFFER_COMPLETE, "Shadow framebuffer incomplete");
+                g.bind_framebuffer(gl::FRAMEBUFFER, None);
+                Ok(Shadow { fbo, depth, size })
+            };
+            let statics = shadow(STATIC_SIZE)?;
+            let players = shadow(PLAYER_SIZE)?;
+            let (lo, hi) = world.batches.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), b| {
+                (lo.min(b.center - b.radius), hi.max(b.center + b.radius))
+            });
+            let static_light = light_matrix((lo + hi) * 0.5, (hi - lo).truncate().length() * 0.5);
+            g.use_program(Some(program));
+            g.uniform_1_i32(g.get_uniform_location(program, "players").as_ref(), 4);
+            let map_player_light = g.get_uniform_location(program, "player_light").unwrap();
             g.active_texture(gl::TEXTURE0);
             g.use_program(None);
             let err = g.get_error();
@@ -343,6 +436,11 @@ impl Renderer {
             );
             Ok(Arc::new(Self {
                 skin,
+                statics,
+                static_light,
+                static_ready: false.into(),
+                players,
+                map_player_light,
                 models: world.models.library,
                 program,
                 matrix,
@@ -356,13 +454,77 @@ impl Renderer {
     }
     pub fn paint(self: &Arc<Self>, ui: &egui::Ui, rect: egui::Rect, view: View) {
         let renderer = self.clone();
-        let cb = egui_glow::CallbackFn::new(move |_, painter| renderer.draw(painter.gl(), &view));
+        let cb = egui_glow::CallbackFn::new(move |_, painter| renderer.draw(painter.gl(), painter.intermediate_fbo(), &view));
         ui.painter().add(egui::PaintCallback {
             rect,
             callback: Arc::new(cb),
         });
     }
-    fn draw(&self, g: &gl::Context, v: &View) {
+    unsafe fn shadow_pass(&self, g: &gl::Context, target: &Shadow, light: Mat4, map: bool, draws: &[Draw]) {
+        unsafe {
+            g.bind_framebuffer(gl::FRAMEBUFFER, Some(target.fbo));
+            g.viewport(0, 0, target.size, target.size);
+            g.clear(gl::DEPTH_BUFFER_BIT);
+            g.color_mask(false, false, false, false);
+            g.enable(gl::POLYGON_OFFSET_FILL);
+            g.polygon_offset(1.5, 3.);
+            if map {
+                g.use_program(Some(self.program));
+                g.uniform_matrix_4_f32_slice(Some(&self.matrix), false, &light.to_cols_array());
+                g.bind_vertex_array(Some(self.map));
+                for b in &self.batches {
+                    g.draw_elements(gl::TRIANGLES, b.count, gl::UNSIGNED_INT, b.start * 4)
+                }
+            } else {
+                g.use_program(Some(self.skin.program));
+                g.uniform_1_i32(Some(&self.skin.depth_only), 1);
+                g.uniform_matrix_4_f32_slice(Some(&self.skin.vp), false, &light.to_cols_array());
+                g.uniform_matrix_4_f32_slice(Some(&self.skin.model), false, &Mat4::IDENTITY.to_cols_array());
+                g.bind_vertex_array(Some(self.skin.vao));
+                for d in draws.iter().filter(|d| !d.view) {
+                    g.uniform_matrix_4_f32_slice(Some(&self.skin.bones), false, bytemuck::cast_slice(&d.matrices));
+                    g.draw_elements(gl::TRIANGLES, d.count, gl::UNSIGNED_INT, d.first * 4);
+                }
+                g.uniform_1_i32(Some(&self.skin.depth_only), 0);
+            }
+            g.disable(gl::POLYGON_OFFSET_FILL);
+            g.color_mask(true, true, true, true);
+        }
+    }
+    fn draw(&self, g: &gl::Context, fbo: Option<gl::Framebuffer>, v: &View) {
+        let forward = (v.vp.inverse() * Vec4::new(0., 0., 1., 1.)).truncate();
+        let ahead = (forward.truncate().normalize_or_zero() * 500.).extend(0.);
+        let player_light = light_matrix(v.eye + ahead, 1300.);
+        unsafe {
+            let mut viewport = [0i32; 4];
+            g.get_parameter_i32_slice(gl::VIEWPORT, &mut viewport);
+            let scissor = g.is_enabled(gl::SCISSOR_TEST);
+            g.disable(gl::SCISSOR_TEST);
+            g.enable(gl::DEPTH_TEST);
+            g.depth_mask(true);
+            g.disable(gl::CULL_FACE);
+            g.disable(gl::BLEND);
+            g.active_texture(gl::TEXTURE0);
+            g.bind_texture(gl::TEXTURE_2D_ARRAY, Some(self.textures[0]));
+            if !self.static_ready.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                self.shadow_pass(g, &self.statics, self.static_light, true, &[]);
+            }
+            self.shadow_pass(g, &self.players, player_light, false, &v.draws);
+            g.bind_framebuffer(gl::FRAMEBUFFER, fbo);
+            g.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+            if scissor {
+                g.enable(gl::SCISSOR_TEST);
+            }
+            for (unit, t) in [(3, self.statics.depth), (4, self.players.depth)] {
+                g.active_texture(gl::TEXTURE0 + unit);
+                g.bind_texture(gl::TEXTURE_2D, Some(t));
+            }
+            g.use_program(Some(self.program));
+            g.uniform_matrix_4_f32_slice(Some(&self.map_player_light), false, &player_light.to_cols_array());
+            g.use_program(Some(self.skin.program));
+            g.uniform_matrix_4_f32_slice(Some(&self.skin.static_light), false, &self.static_light.to_cols_array());
+            g.uniform_matrix_4_f32_slice(Some(&self.skin.player_light), false, &player_light.to_cols_array());
+        }
         let frustum = planes(v.vp);
         let mut visible: Vec<_> = self
             .batches
@@ -418,8 +580,9 @@ impl Renderer {
                         // Arms and weapon never clip into walls: own depth range.
                         g.clear(gl::DEPTH_BUFFER_BIT);
                     }
-                    let vp = if pass { v.hands } else { v.vp };
+                    let (vp, model) = if pass { (v.hands, v.hands_model) } else { (v.vp, Mat4::IDENTITY) };
                     g.uniform_matrix_4_f32_slice(Some(&self.skin.vp), false, &vp.to_cols_array());
+                    g.uniform_matrix_4_f32_slice(Some(&self.skin.model), false, &model.to_cols_array());
                     for d in v.draws.iter().filter(|d| d.view == pass) {
                         g.uniform_matrix_4_f32_slice(Some(&self.skin.bones), false, bytemuck::cast_slice(&d.matrices));
                         g.draw_elements(gl::TRIANGLES, d.count, gl::UNSIGNED_INT, d.first * 4);
@@ -446,6 +609,16 @@ impl Renderer {
             g.active_texture(gl::TEXTURE0);
         }
     }
+}
+
+/// Orthographic sun view covering a square of half-size `r` around `center`.
+fn light_matrix(center: Vec3, r: f32) -> Mat4 {
+    let view = Mat4::look_to_rh(center + SUN * 6000., -SUN, Vec3::Z);
+    // Snap to whole texels so shadows don't shimmer as the camera moves.
+    let texel = 2. * r / PLAYER_SIZE as f32;
+    let c = view.transform_point3(center);
+    let snap = Mat4::from_translation(Vec3::new(c.x - (c.x / texel).round() * texel, c.y - (c.y / texel).round() * texel, 0.));
+    Mat4::orthographic_rh_gl(-r, r, -r, r, 100., 12000.) * snap * view
 }
 
 #[cfg(test)]
