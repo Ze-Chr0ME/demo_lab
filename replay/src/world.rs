@@ -78,6 +78,9 @@ pub struct Lighting {
     pub curve: [f32; 6],
     pub fog: [f32; 4],
     pub sunlight: Vec3,
+    /// Two downlights with baked visibility in the G/B shadow channels.
+    /// Each pair packs (position, range) and (linear intensity, edge softness).
+    pub lamps: [[f32; 4]; 4],
     pub sky_gain: f32,
     pub correction: Option<(i32, Vec<u8>)>,
 }
@@ -98,7 +101,7 @@ impl Lighting {
         let mut settings = Self {
             exposure: 1., white: 1.65, curve: [0., 0.0009, 0.0009, 1., 1., 1.], fog: [512., 9000., 1.3, 0.5],
             sunlight: Vec3::new(2.5, 1.84, 1.29),
-            sky_gain: 1., correction: None,
+            lamps: [[0.; 4]; 4], sky_gain: 1., correction: None,
         };
         let Some(root) = entities else { return settings };
         let number = |v: &Value, k: &str, fallback| {
@@ -112,6 +115,22 @@ impl Lighting {
                     let color = vec3(v, "color", Vec3::new(255., 222., 189.)) / 255.;
                     settings.sunlight = color.powf(2.2) * number(v, "brightness", 2.5)
                         * number(v, "brightnessscale", 1.);
+                }
+                Some("light_barn") if v.get("enabled").and_then(Value::as_bool) != Some(false) => {
+                    let i = match v.get("bakedshadowindex").and_then(Value::as_str) {
+                        Some("1") => 0,
+                        Some("2") => 2,
+                        _ => continue, // Static lamps are already in irradiance.
+                    };
+                    let pos = vec3(v, "origin", Vec3::ZERO);
+                    let color = vec3(v, "color", Vec3::splat(255.)) / 255.;
+                    // Brightness is logarithmic. The reference wall and floor give
+                    // a fitted intensity of about 110,000 at the first lamp's 3.15 stops.
+                    let power = number(v, "brightness", 0.).exp2() * number(v, "brightnessscale", 1.)
+                        * 128_f32.powi(2) * 0.76;
+                    settings.lamps[i] = pos.extend(number(v, "range", 0.)).to_array();
+                    settings.lamps[i + 1] = (color.powf(2.2) * power)
+                        .extend(number(v, "soft_x", 0.33)).to_array();
                 }
                 Some("post_processing_volume") if v.get("master").and_then(Value::as_bool) == Some(true) => {
                     // Fixed geometric mean avoids adapting to unrelated frames when seeking.

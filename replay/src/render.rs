@@ -83,6 +83,7 @@ uniform vec3 sun;
 uniform sampler2DArray tiles;
 uniform sampler2D irradiance;
 uniform sampler2D shadows;
+uniform vec4 lamps[4];
 uniform sampler2DShadow players;
 uniform mat4 player_light;
 uniform mat4 inv_vp;
@@ -95,6 +96,18 @@ float shade(sampler2DShadow map, mat4 light, vec3 p, float bias, float texel){
     for(int x=-1;x<=1;x++) for(int y=-1;y<=1;y++)
         sum+=texture(map,vec3(c.xy+vec2(x,y)*texel,c.z-bias));
     return sum/9.;
+}
+// Both indexed light_barn entities on Dust II point straight down. Their
+// shadow channels include wall occlusion and the projected footprint. Fit
+// the soft edge and range fade to the lit plaster and stairs in lower B.
+vec3 downlight(vec4 lamp,vec4 power,vec3 n,float visibility){
+    vec3 delta=lamp.xyz-local;
+    float d2=max(dot(delta,delta),1.);
+    if(visibility<=0. || d2>=lamp.w*lamp.w*2.56) return vec3(0.);
+    vec3 dir=delta*inversesqrt(d2);
+    float cone=smoothstep(0.39,0.39+max(0.01,power.w*0.52),dir.z);
+    float fade=1.-smoothstep(1.3,1.6,sqrt(d2)/lamp.w);
+    return power.rgb*(max(dot(n,dir),0.)*visibility*cone*fade/d2);
 }
 float grain(vec3 p){
     p=fract(p*0.1031);
@@ -147,8 +160,11 @@ void main(){
         if(light.x>0.){
             // Dust II's bakedshadowindex 0 stores linear occlusion (1 = blocked).
             // The unsigned BC6H irradiance already includes sky and bounced light.
-            direct=(1.-texture(shadows,light).r)*shade(players,player_light,local,0.0004,1./2048.);
+            vec3 visibility=1.-texture(shadows,light).rgb;
+            direct=visibility.r*shade(players,player_light,local,0.0004,1./2048.);
             diffuse=texture(irradiance,light).rgb;
+            if(visibility.g>0.) diffuse+=downlight(lamps[0],lamps[1],n,visibility.g);
+            if(visibility.b>0.) diffuse+=downlight(lamps[2],lamps[3],n,visibility.b);
         }
         if(detail>=0.){
             // Derivative cotangent frame supports the map's split streams and mirrored UVs.
@@ -630,6 +646,8 @@ impl Renderer {
                 Ok(program)
             };
             let program = lit_program(VERT, FRAG)?;
+            g.uniform_4_f32_slice(g.get_uniform_location(program, "lamps[0]").as_ref(),
+                world.lighting.lamps.as_flattened());
             g.use_program(Some(program));
             let matrix = g.get_uniform_location(program, "vp").unwrap();
             let array = || -> Result<_> {
