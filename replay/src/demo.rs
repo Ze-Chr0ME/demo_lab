@@ -130,7 +130,25 @@ pub struct Drop {
     pub planted: bool,
 }
 #[derive(Serialize, Deserialize)]
+pub struct Decoy {
+    pub start: i32,
+    pub end: i32,
+    pub pos: [f32;3],
+    pub owner: u64,
+}
+impl Decoy {
+    /// The demo marks activation and expiry, but omits individual simulated shots.
+    pub fn pulses(&self, hz:f32) -> impl Iterator<Item=i32> + '_ {
+        (0..).map(move |i| {
+            let time = (i/3) as f32 * 1.24 + (i%3) as f32 * 0.105;
+            self.start + (time*hz).round() as i32
+        }).take_while(|&tick| tick<self.end)
+    }
+}
+#[derive(Serialize, Deserialize)]
 pub struct Demo {
+    pub detonations: Vec<(i32,[f32;3],u8)>,
+    pub decoys: Vec<Decoy>,
     pub hz: f32,
     pub tracks: Vec<Track>,
     pub rounds: Vec<Round>,
@@ -241,7 +259,7 @@ impl Demo {
             use std::hash::{DefaultHasher, Hash, Hasher};
             let mut h = DefaultHasher::new();
             (path.canonicalize().ok(), meta.len(), meta.modified().ok()).hash(&mut h);
-            d.cache_dir().join(format!("v10-{:016x}.bin", h.finish()))
+            d.cache_dir().join(format!("v11-{:016x}.bin", h.finish()))
         });
         if let Some(file) = &cache
             && let Ok(raw) = fs::read(file)
@@ -378,6 +396,47 @@ impl Demo {
             })
             .collect();
         flights.sort_unstable_by_key(|s| s.0);
+        let raw = parser.events_shared()?;
+        let mut detonations = vec![];
+        let mut decoys = vec![];
+        let entity = |e:&awpy::GameEvent| e.keys.iter().find(|(k,_)| k=="entityid")?.1.parse::<i32>().ok();
+        for (i,e) in raw.iter().enumerate() {
+            let kind = match e.name.as_str() {
+                "flashbang_detonate" => 1,
+                "hegrenade_detonate" => 2,
+                "decoy_detonate" => 5,
+                "decoy_started" => {
+                    let (Some(pos),Some(id)) = (event_position(e),entity(e)) else {continue};
+                    let limit = e.tick + (18.*hz) as i32;
+                    let end = raw[i+1..].iter().take_while(|ev| ev.tick<=limit)
+                        .find(|ev| ev.name=="decoy_detonate" && entity(ev)==Some(id))
+                        .map_or(e.tick+(15.*hz) as i32, |ev| ev.tick);
+                    let flight = projectiles.grenades.iter().filter(|g| g.entity_id==id
+                        && g.start_tick<=e.tick && grenade_kind(&g.grenade_type)==5)
+                        .max_by_key(|g| g.start_tick);
+                    if let Some(g) = flight
+                        && let Some(&slot) = flight_ids.get(&(g.entity_id,g.entity_serial,g.start_tick)) {
+                        flights.retain(|f| f.3!=slot || f.0<e.tick);
+                    }
+                    let owner = flight.and_then(|g|g.thrower_steamid).unwrap_or_default();
+                    decoys.push(Decoy { start:e.tick, end, pos, owner });
+                    continue
+                }
+                _ => continue,
+            };
+            if let Some(pos) = event_position(e) {detonations.push((e.tick,pos,kind));}
+        }
+        // Older recordings may lack the named detonation events.
+        for kind in [1,2] {
+            if detonations.iter().any(|e| e.2==kind) {continue}
+            let mut last = HashMap::new();
+            for &(tick,p,k,id) in &flights {
+                if k==kind { last.insert(id,(tick,p,k)); }
+            }
+            detonations.extend(last.into_values());
+        }
+        detonations.sort_by_key(|e| e.0);
+        eprintln!("{} detonations, {} deployed decoys",detonations.len(),decoys.len());
         let mut players = HashMap::new();
         let mut items = vec![String::new()];
         for segment in
@@ -523,8 +582,13 @@ impl Demo {
             };
             drops.push(Drop { start: *tick, end, item: "c4".into(), pos: *pos, yaw: 0., planted });
         }
+        drops.extend(decoys.iter().map(|e| Drop {
+            start:e.start, end:e.end, item:"decoy".into(), pos:e.pos, yaw:0., planted:false
+        }));
         drops.sort_by_key(|d| d.start);
         let demo = Demo {
+            decoys,
+            detonations,
             hz,
             tracks,
             rounds,

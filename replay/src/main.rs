@@ -88,6 +88,7 @@ impl App {
         };
         self.dir = Some(dir.clone());
         let need_map = self.renderer.is_none();
+        let benchmark = self.benchmark;
         let (tx, rx) = mpsc::channel();
         self.job = Some(rx);
         let ctx = ctx.clone();
@@ -98,7 +99,7 @@ impl App {
                     || {
                         if need_map {
                             {
-                                sound::init(dir.clone());
+                                sound::init(dir.clone(), benchmark);
                                 viewer::init_hud(dir.clone());
                                 World::load(&dir)
                             }

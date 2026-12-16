@@ -44,7 +44,6 @@ pub struct Viewer {
     hud_ready: bool,
     textures: hud::Textures,
     impacts: Vec<crate::impacts::Impact>,
-    bursts: Vec<(i32, Vec3, u8)>,
 }
 impl Viewer {
     pub fn new(d: Demo, bench: bool) -> Self {
@@ -56,7 +55,6 @@ impl Viewer {
             .unwrap_or_default();
         let cues = vec![];
         Self {
-            bursts: actors::bursts(&d),
             impacts: vec![],
             hud_ready: false,
             textures: hud::Textures::default(),
@@ -79,10 +77,8 @@ impl Viewer {
     }
     pub fn prepare_scene(&mut self, renderer: &Renderer) {
         self.impacts = crate::impacts::collect(&self.d,&renderer.surfaces);
-        if self.bench.is_none() {
-            self.cues = crate::sound::cues(&self.d, &renderer.surfaces);
-            renderer.models.animation_cues(&self.d, &mut self.cues);
-        }
+        self.cues = crate::sound::cues(&self.d, &renderer.surfaces);
+        renderer.models.animation_cues(&self.d, &mut self.cues);
     }
     /// Opens at a given demo tick and in a given player's eyes (DemoLab passes the moment
     /// shown in its 2D replay). Out-of-range ticks are clamped; an unknown player is ignored.
@@ -468,25 +464,6 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
         if self.t >= self.d.end() {
             self.playing = false
         }
-        // Check for a seek after applying keyboard and timeline input. Even a
-        // one-tick step invalidates sounds from the previous point in time.
-        if self.t != advanced || advanced - before >= self.d.hz * 0.5 || self.t >= self.d.end() {
-            self.residual = 0.;
-            crate::sound::stop();
-        } else if transport.0 && self.playing && self.speed <= 2. && self.t > before {
-            let view = self.free.or_else(|| self.d.tracks.get(self.player).and_then(|p| p.at(self.t)));
-            if let Some(p) = view {
-                let right = p.forward().cross(Vec3::Z).normalize_or_zero();
-                let pov = if self.free.is_some() { 0 } else { self.d.tracks[self.player].id };
-                let first = self.cues.partition_point(|c| c.tick as f32 <= before);
-                for c in self.cues[first..].iter().take_while(|c| c.tick as f32 <= self.t) {
-                    crate::sound::play(c, p.eyes(), right, pov, self.speed, p.ct == self.d.rounds[self.d.round_at(c.tick as f32)].ct);
-                }
-            }
-        }
-        if transport != (self.playing, self.speed) {
-            crate::sound::transport(self.playing, self.speed);
-        }
         if let Some(samples) = &mut self.bench {
             samples.push(dt * 1000.);
 
@@ -515,7 +492,12 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                 } else {
                     self.d.tracks[self.player].at(self.t)
                 };
-                if std::env::var("DUST_BENCH_CHASE").is_ok_and(|v| v == "fire")
+                if std::env::var("DUST_BENCH_CHASE").is_ok_and(|v| v=="burst") && !self.d.detonations.is_empty() {
+                    let (tick,pos,kind) = self.d.detonations[(i/90*7)%self.d.detonations.len()];
+                    self.t=tick as f32+(i%90) as f32*self.d.hz/if kind==1 {780.}else{420.};
+                    self.free=Some(Pose { xyz:(Vec3::from(pos)+Vec3::new(-245.,-106.,82.)).into(),
+                        yaw:24.,pitch:14.,..Pose::default() });
+                } else if std::env::var("DUST_BENCH_CHASE").is_ok_and(|v| v == "fire")
                     && let Some(e) = self.d.effects.iter().filter(|e| !e.smoke).cycle().nth(i / 90)
                 {
                     self.t = e.start as f32 + (i % 90) as f32 * self.d.hz / 45.;
@@ -572,6 +554,34 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
         }
+        // Check for a seek after applying keyboard and timeline input. Even a
+        // one-tick step invalidates sounds from the previous point in time.
+        let elapsed = (self.t - before) / self.d.hz;
+        let seek = if let Some(samples) = &self.bench {
+            samples.len() == 1 || samples.len() % 90 == 0 || !(0.0..0.5).contains(&elapsed)
+        } else {
+            self.t != advanced || elapsed >= 0.5 || self.t >= self.d.end()
+        };
+        if seek {
+            self.residual = 0.;
+            crate::sound::stop();
+        } else if transport.0 && self.playing && self.speed <= 2. && self.t > before {
+            let view = self.free.or_else(|| self.d.tracks.get(self.player).and_then(|p| p.at(self.t)));
+            if let Some(p) = view {
+                let right = p.forward().cross(Vec3::Z).normalize_or_zero();
+                let pov = if self.free.is_some() { 0 } else { self.d.tracks[self.player].id };
+                let first = self.cues.partition_point(|c| c.tick as f32 <= before);
+                for c in self.cues[first..].iter().take_while(|c| c.tick as f32 <= self.t) {
+                    crate::sound::play(c, p.eyes(), right, pov, self.speed, p.ct == self.d.rounds[self.d.round_at(c.tick as f32)].ct);
+                }
+            }
+        }
+        if transport != (self.playing, self.speed) {
+            crate::sound::transport(self.playing, self.speed);
+        }
+        if let Some(samples) = &self.bench {
+            crate::sound::mix_benchmark(if seek { 0. } else { elapsed }, samples.len() % 90 == 89);
+        }
         let poses: Vec<_> = self.d.tracks.iter().map(|p| p.at(self.t)).collect();
         if self.auto
             && self.free.is_none()
@@ -607,7 +617,9 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                 let vfov = 2. * ((fov.to_radians() * 0.5).tan() * 0.75).atan();
                 let vp = Mat4::perspective_rh_gl(vfov, rect.aspect_ratio(), 1.5, 11000.)
                     * Mat4::look_to_rh(eye, forward, Vec3::Z);
-                let (mut dynamic, smoked) = actors::geometry(&self.d,self.t,eye);
+                let mut dynamic = Vec::with_capacity(3);
+                let smokes = actors::smokes(&self.d,self.t);
+                let smoked = smokes.iter().any(|m| m.contains(eye));
                 let draws=renderer.models.draws(&self.d,self.t,&poses,self.free.is_none().then_some(self.player),eye);
                 // Fill only untouched depth pixels with a horizon gradient.
                 let slope = (vfov * 0.5).tan() * forward.truncate().length();
@@ -635,9 +647,9 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                             * Mat4::from_rotation_z(p.yaw.to_radians())
                             * Mat4::from_rotation_y(p.pitch.to_radians()),
                         sync_gpu: self.bench.is_some(),
-                        smokes: actors::smokes(&self.d, self.t),
+                        smokes,
                         sprites: {
-                            let mut sprites = actors::sprites(&self.d,self.t,&self.bursts);
+                            let mut sprites = actors::sprites(&self.d,self.t);
                             crate::impacts::append(&mut sprites,&self.impacts,&self.d,self.t,eye);
                             sprites
                         },
@@ -661,7 +673,10 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                             *id == self.d.tracks[self.player].id && *t <= self.t as i32
                         })
                         .map(|(t, _, s)| {
-                            ((s - (self.t - *t as f32) / self.d.hz) * 165.).clamp(0., 225.) as u8
+                            let age = (self.t - *t as f32) / self.d.hz;
+                            let left = ((s-age)/s.clamp(0.01,1.8)).clamp(0.,1.);
+                            let strength = (s/0.75).clamp(0.,1.);
+                            (255.*strength*left*left*(3.-2.*left)) as u8
                         })
                         .max()
                         .unwrap_or(0);
@@ -754,6 +769,8 @@ mod tests {
                 effects: vec![],
                 shots: vec![],
                 impacts: vec![],
+                decoys: vec![],
+                detonations: vec![],
                 flashes: vec![],
                 bomb: vec![],
                 flights: vec![],

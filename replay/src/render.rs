@@ -230,6 +230,8 @@ uniform vec3 radii;
 uniform vec3 sun;
 uniform float age;
 uniform float seed;
+uniform int hole_count;
+uniform vec4 holes[4];
 out vec4 finalColor;
 float hash(vec3 p){ p=fract(p*0.3183099+0.1); p*=17.; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
 float noise(vec3 x){
@@ -256,6 +258,11 @@ void main(){
         float r=length(q)+(n-0.5)*0.5;
         float shape=smoothstep(0.98,0.80,r)*smoothstep(-0.75,-0.55,q.z);
         float dens=shape*(0.6+0.8*n);
+        for(int j=0;j<hole_count;j++){
+            float r0=holes[j].w;
+            float edge=distance(p,holes[j].xyz)+min(r0*0.35,28.)*(n-0.5);
+            dens*=smoothstep(r0*0.78,r0,edge);
+        }
         float sigma=dens*0.16;
         float k=exp(-sigma*len);
         float up=clamp(q.z*0.5+0.5,0.,1.);
@@ -338,6 +345,20 @@ void main(){
         float g=exp(-r*r*5.)*1.2+exp(-r*r*40.)*1.5;
         vec3 col=mix(vec3(1.,0.62,0.25),vec3(1.,0.97,0.9),seed);
         finalColor=vec4(col*g*a,0.);
+    }else if(kind==7.){
+        // Flashbang glare with a short horizontal flare and diffraction spokes.
+        float r=length(uv);
+        float angle=atan(uv.y,uv.x);
+        float beams=pow(abs(cos(5.*angle)),22.)*0.7+pow(abs(cos(angle)),120.);
+        float intensity=(exp(-7.*r*r)*1.6+beams*exp(-3.2*r))*a;
+        finalColor=vec4(vec3(0.87,0.94,1.)*intensity*(1.-smoothstep(0.75,1.,r)),0.);
+    }else if(kind==8.){
+        // Rolling hot gas cools to a smoky orange rim.
+        float n=noise(uv*4.+seed-vec2(0.,age*6.))*0.7+noise(uv*10.-seed)*0.3;
+        float heat=1.-length(uv)+0.78*(n-0.5)-age*0.8;
+        float d=smoothstep(0.,0.4,heat)*a*(1.-smoothstep(0.8,1.,length(uv)));
+        vec3 col=mix(vec3(0.57,0.095,0.015),vec3(1.,0.84,0.41),smoothstep(0.1,0.91,heat));
+        finalColor=vec4(col*d,d*0.62);
     }else if(kind==3.){
         float glow=exp(-dot(uv,uv)*3.5)*a;
         finalColor=vec4(vec3(1.,0.68,0.2)*glow*1.9,0.);
@@ -388,7 +409,15 @@ struct Sprites {
     buf: gl::Buffer,
     u: [gl::UniformLocation; 3],
 }
+impl SmokeVolume {
+    pub fn contains(&self,eye:Vec3)->bool {
+        ((eye-self.center)/self.radii).length_squared()<0.62*0.62 &&
+            !self.holes[..self.count].iter().any(|h| eye.distance(Vec3::from_slice(h))<h[3]*0.85)
+    }
+}
 pub struct SmokeVolume {
+    pub holes: [[f32;4];4],
+    pub count: usize,
     pub center: Vec3,
     pub radii: Vec3,
     pub age: f32,
@@ -397,7 +426,7 @@ pub struct SmokeVolume {
 struct Smoke {
     program: gl::Program,
     vao: gl::VertexArray,
-    u: [gl::UniformLocation; 6],
+    u: [gl::UniformLocation; 8],
 }
 
 struct Skin {
@@ -679,7 +708,7 @@ impl Renderer {
                 g.enable_vertex_attrib_array(0);
                 g.vertex_attrib_pointer_f32(0, 3, gl::FLOAT, false, 12, 0);
                 g.bind_vertex_array(None);
-                let u = ["vp", "center", "radii", "eye", "age", "seed"].map(|n| g.get_uniform_location(program, n).unwrap());
+                let u = ["vp", "center", "radii", "eye", "age", "seed", "holes[0]", "hole_count"].map(|n| g.get_uniform_location(program, n).unwrap());
                 Smoke { program, vao, u }
             };
             let sprites = {
@@ -899,6 +928,10 @@ impl Renderer {
                 g.uniform_3_f32(Some(&s.u[2]), m.radii.x, m.radii.y, m.radii.z);
                 g.uniform_1_f32(Some(&s.u[4]), m.age);
                 g.uniform_1_f32(Some(&s.u[5]), m.seed);
+                if m.count>0 {
+                    g.uniform_4_f32_slice(Some(&s.u[6]),m.holes[..m.count].as_flattened());
+                }
+                g.uniform_1_i32(Some(&s.u[7]),m.count as i32);
                 g.draw_arrays(gl::TRIANGLES, 0, 36);
             }
             g.cull_face(gl::BACK);

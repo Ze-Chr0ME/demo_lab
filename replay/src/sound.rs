@@ -30,13 +30,15 @@ pub struct Cue {
 enum Cmd {
     Play { events: Vec<String>, pos: Vec3, eye: Vec3, right: Vec3, own: bool, speed: f32, seed: usize },
     Transport { playing: bool, speed: f32 },
+    Mix(usize),
+    Flush(Sender<usize>),
     Stop,
 }
 
 static AUDIO: OnceLock<Sender<Cmd>> = OnceLock::new();
 
 /// Starts the audio thread for the game folder. Silent (no error) if there's no output device.
-pub fn init(dir: PathBuf) {
+pub fn init(dir: PathBuf, benchmark: bool) {
     if AUDIO.get().is_some() {
         return;
     }
@@ -45,7 +47,7 @@ pub fn init(dir: PathBuf) {
         std::thread::Builder::new()
             .name("audio".into())
             .spawn(move || {
-                if let Err(e) = run(dir, rx) {
+                if let Err(e) = run(dir, rx, benchmark) {
                     eprintln!("Audio off: {e:#}");
                 }
             })
@@ -55,6 +57,23 @@ pub fn init(dir: PathBuf) {
 pub fn stop() {
     if let Some(tx) = AUDIO.get() {
         let _ = tx.send(Cmd::Stop);
+    }
+}
+const MIX_RATE: u32 = 48_000;
+
+/// Benchmark frames play at demo time, independent of the display refresh
+/// rate. Drain the audio worker at scene boundaries to include its cost.
+pub fn mix_benchmark(seconds: f32, flush: bool) {
+    let Some(tx) = AUDIO.get() else { return };
+    if seconds > 0. {
+        let _ = tx.send(Cmd::Mix((seconds * MIX_RATE as f32).round() as usize));
+    }
+    if flush {
+        let (reply, result) = channel();
+        if tx.send(Cmd::Flush(reply)).is_ok()
+            && let Ok(count) = result.recv_timeout(std::time::Duration::from_secs(2)) {
+            eprintln!("Benchmark audio: {count} cues mixed");
+        }
     }
 }
 pub fn transport(playing: bool, speed: f32) {
@@ -107,9 +126,11 @@ fn collect(v: &Value) -> Option<Event> {
     Some(Event { files, base, volume, distant })
 }
 
-fn run(dir: PathBuf, rx: Receiver<Cmd>) -> anyhow::Result<usize> {
-    let mute = std::env::var_os("DUST_MUTE").is_some();
+fn run(dir: PathBuf, rx: Receiver<Cmd>, benchmark: bool) -> anyhow::Result<usize> {
+    let mute = benchmark || std::env::var_os("DUST_MUTE").is_some();
     let output = if mute { None } else { Some(OutputStream::try_default()?) };
+    let (input, mut mix) = rodio::dynamic_mixer::mixer::<f32>(2, MIX_RATE);
+    let mut mixed = 0usize;
     let src = DirSource::new(dir);
     let pak = Vpk::open(&src, "pak01_dir.vpk")?;
     let mut events: HashMap<String, Event> = HashMap::new();
@@ -130,6 +151,16 @@ fn run(dir: PathBuf, rx: Receiver<Cmd>) -> anyhow::Result<usize> {
     // DUST_MUTE: resolve and decode everything but play silently (testing). DUST_AUDIO_LOG: print each cue.
     let log = std::env::var_os("DUST_AUDIO_LOG").is_some();
     for cmd in rx {
+        if let Cmd::Mix(frames) = cmd {
+            for sample in mix.by_ref().take(frames * 2) {
+                std::hint::black_box(sample);
+            }
+            continue;
+        }
+        if let Cmd::Flush(reply) = cmd {
+            let _ = reply.send(mixed);
+            continue;
+        }
         if let Cmd::Transport { playing, speed } = cmd {
             if speed > 2. {
                 sinks.clear();
@@ -182,14 +213,23 @@ fn run(dir: PathBuf, rx: Receiver<Cmd>) -> anyhow::Result<usize> {
         if log {
             eprintln!("sound {} -> {file}", names[0]);
         }
-        let Some((_, out)) = &output else { continue };
         let gain = if music { 0.32 } else if own { 0.9 } else { volume.min(1.3) / (1. + (dist / 520.).powf(1.6)) };
         if gain < 0.015 {
             continue;
         }
         let pan = if music || own || dist < 1. { 0. } else { to.normalize().dot(right).clamp(-1., 1.) * 0.8 };
         let (l, r) = (((1. - pan) * 0.5).sqrt() * 1.41, ((1. + pan) * 0.5).sqrt() * 1.41);
-        let Ok(sink) = Sink::try_new(out) else { continue };
+        let sink = if let Some((_, out)) = &output {
+            let Ok(sink) = Sink::try_new(out) else { continue };
+            sink
+        } else if benchmark {
+            let (sink, source) = Sink::new_idle();
+            input.add(source);
+            mixed += 1;
+            sink
+        } else {
+            continue;
+        };
         sink.set_speed(speed);
         if music {
             // Keep the music kit stereo. Limit the intro to a stinger and fade its tail.
@@ -330,21 +370,23 @@ pub fn cues(d: &Demo, map: &crate::surfaces::Surfaces) -> Vec<Cue> {
             }
         }
     }
-    // Grenades: the last flight sample of each throw is where it went off.
-    let mut ends: HashMap<i32, (i32, [f32; 3], u8)> = HashMap::new();
-    for &(tick, pos, kind, id) in &d.flights {
-        let e = ends.entry(id).or_insert((tick, pos, kind));
-        if tick >= e.0 && tick - e.0 < 64 * 20 {
-            *e = (tick, pos, kind);
-        }
-    }
-    for (_, (tick, pos, kind)) in ends {
+    for &(tick,pos,kind) in &d.detonations {
         let events: &[&str] = match kind {
             1 => &["Flashbang.Explode"],
             2 => &["BaseGrenade.Explode", "HEGrenade.Detonate"],
+            5 => &["Flashbang.Bounce"],
             _ => continue,
         };
-        out.push(Cue { local: false, tick, events: events.iter().map(|s| s.to_string()).collect(), pos: pos.into(), owner: 0 });
+        out.push(Cue { local:false, tick, events:events.iter().map(|s|s.to_string()).collect(), pos:pos.into(), owner:0 });
+    }
+    for decoy in &d.decoys {
+        let item = track(decoy.owner).and_then(|tr|tr.at(decoy.start as f32)).map(|p| {
+            let id = if p.primary!=0 {p.primary} else {p.secondary};
+            if id!=0 {d.items[id as usize].as_str()} else if p.ct {"hkp2000"} else {"glock"}
+        }).unwrap_or("glock");
+        for tick in decoy.pulses(d.hz) {
+            out.push(Cue {local:false,tick,events:weapon_events(item),pos:decoy.pos.into(),owner:0});
+        }
     }
     for e in &d.effects {
         let events: &[&str] = if e.smoke { &["BaseSmokeEffect.Sound", "SmokeGrenade.Detonate", "Smoke.Emit"] } else { &["Molotov.Start", "Inferno.Start"] };
@@ -403,7 +445,7 @@ mod tests {
                 eye:Vec3::ZERO, right:Vec3::Y, own:false, speed:1.,seed:0 })?;
         }
         drop(tx);
-        let count = run(std::env::var_os("CS2_GAME_DIR").unwrap().into(),rx)?;
+        let count = run(std::env::var_os("CS2_GAME_DIR").unwrap().into(),rx,false)?;
         assert_eq!(count,names.len());
         Ok(())
     }
