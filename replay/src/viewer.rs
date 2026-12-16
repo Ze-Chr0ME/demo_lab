@@ -895,8 +895,11 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
         self.t = tick.clamp(first, self.d.end());
         self.playing = false;
         self.free = s.cam;
-        // DUST_SHOT_CINEMA=1 hides the viewer's own bars, like CS2 with demo_ui_mode 0.
-        self.clean = std::env::var_os("DUST_SHOT_CINEMA").is_some();
+        // DUST_SHOT_CINEMA=1 hides the viewer's own bars but keeps the match HUD, like CS2
+        // with demo_ui_mode 0.
+        if std::env::var_os("DUST_SHOT_CINEMA").is_some() {
+            self.transport = false;
+        }
         *frames += 1;
         let ready = self.hud_ready && hud::font_ready();
         if !*requested && ready && *frames > 8 {
