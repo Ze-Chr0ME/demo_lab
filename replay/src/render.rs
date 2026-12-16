@@ -313,7 +313,7 @@ void main(){
     // Flames stand upright; glows and puffs face the camera.
     vec3 u=(params.y==0. || params.y==9.)?vec3(0,0,1):up;
     vec3 r=right;
-    if(params.y==8. || params.y==10. || params.y==11. || params.y==12.){
+    if(params.y==8. || params.y==10. || params.y==11. || params.y==12. || params.y==13.){
         float angle=params.w*2.4+params.z*0.18;
         r=right*cos(angle)+up*sin(angle);
         u=up*cos(angle)-right*sin(angle);
@@ -355,11 +355,19 @@ void main(){
         if(textured){
             // The newer incendiary sheet stores linear HDR radiance in BC6H.
             vec3 f=kind==9.?texture(incendiary,flame_uv).rgb:texture(molotov,flame_uv).rgb;
-            // HDR incendiary: compress, then steepen so cores stay crisp and wisps fall away.
-            float t=kind==9.?pow(f.r/(1.6+f.r),1.6)*1.5:f.r;
-            vec3 heat=kind==9.?vec3(1.,0.74,0.44):vec3(1.,0.49,0.18);
-            vec3 c=mix(heat,kind==9.?vec3(1.,0.92,0.76):vec3(1.,0.8,0.56),smoothstep(0.18,0.85,t));
-            finalColor=vec4(c*t*a*(kind==9.?2.2:1.9),kind==9.?0.:min(1.,t*a)*0.25);
+            // Compress HDR radiance before the additive pass. Keep the
+            // cooler, sparse edges orange even where several sprites overlap.
+            float t=kind==9.?f.r/(2.5+f.r):f.r;
+            float core=smoothstep(0.24,0.77,t);
+            vec3 heat=kind==9.?vec3(1.,0.62,0.27):vec3(1.,0.38,0.10);
+            vec3 c=mix(heat,kind==9.?vec3(1.,0.93,0.78):vec3(1.,0.81,0.53),core);
+            // A few peripheral tongues carry the secondary color ramp.
+            if(mod(seed,9.)==8.){
+                vec3 edge=kind==9.?vec3(0.13,0.80,0.72):vec3(0.78,0.19,0.74);
+                c=mix(edge,vec3(1.,0.94,0.77),smoothstep(0.62,0.95,t));
+            }
+            float d=t*a*(0.66+0.44*core);
+            finalColor=vec4(c*d*(kind==9.?1.55:1.35),kind==9.?0.:d*0.25);
             return;
         }
         // Flame: soft tongue licked upward by scrolling noise; hot core, orange body, dim tips.
@@ -380,15 +388,22 @@ void main(){
         float g=exp(-r*r*5.)*1.2+exp(-r*r*40.)*1.5;
         vec3 col=mix(vec3(1.,0.62,0.25),vec3(1.,0.97,0.9),seed);
         finalColor=vec4(col*g*a,0.);
-    }else if(kind==7. || kind==13.){
+    }else if(kind==7.){
         vec3 f=textured?texture(flare,flame_uv).rgb:vec3(exp(-dot(uv,uv)*9.));
-        vec3 tint=kind==7.?vec3(0.89,0.96,1.):vec3(1.,0.68,0.38);
+        vec3 tint=vec3(0.89,0.96,1.);
         finalColor=vec4(tint*f*a,0.);
     }else if(kind==17.){
         // Composite the bright core as a bounded glow in display space.
         float d=exp(-dot(uv,uv)*5.)*a;
         vec3 c=mix(vec3(1.,0.63,0.31),vec3(1.,0.96,0.84),sqrt(d));
         finalColor=vec4(c*d,d*0.98);
+    }else if(kind==13.){
+        vec4 f=textured?texture(blast_smoke,flame_uv):vec4(vec3(0.62),1.-smoothstep(0.3,0.8,length(uv)));
+        float d=f.a*a*(1.-smoothstep(0.34,0.89,length(uv)));
+        float rim=smoothstep(0.54,0.78,f.r);
+        vec3 c=seed<8.?mix(vec3(0.80,0.98,0.90),vec3(1.,0.98,0.86),rim)
+                     :mix(vec3(0.048,0.018,0.011),vec3(0.98,0.28,0.025),rim*(1.-smoothstep(0.10,0.48,age)));
+        finalColor=vec4(c*d,d*(seed<8.?0.91:1.));
     }else if(kind==8.){
         vec4 f=textured?texture(blast_smoke,flame_uv):vec4(vec3(0.62),1.-smoothstep(0.3,0.8,length(uv)));
         float d=f.a*a*(1.-smoothstep(0.52,0.94,length(uv)));
@@ -408,8 +423,10 @@ void main(){
         finalColor=vec4(c*d,d*0.97);
     }else if(kind==11. || kind==12.){
         vec3 f=textured?texture(spray,flame_uv).rgb:vec3(exp(-dot(uv,uv)*9.));
-        vec3 c=kind==11.?vec3(0.4,1.,0.93)*f.r*1.3:f;
-        finalColor=vec4(c*a,min(1.,f.r*a*0.6));
+        float d=clamp(f.r*a*1.6,0.,1.);
+        vec3 c=kind==11.?mix(vec3(0.34,0.96,0.88),vec3(1.,0.98,0.81),smoothstep(0.12,0.62,f.r))
+                        :mix(vec3(0.92,0.15,0.02),vec3(1.,0.9,0.25),smoothstep(0.15,0.8,f.r));
+        finalColor=vec4(c*d,d*(kind==11.?0.90:0.84));
     }else if(kind==14.){
         float n=noise(uv*5.+seed)*0.65+noise(uv*19.-seed)*0.35;
         float d=(1.-smoothstep(0.08,0.94,length(uv)+0.4*(n-0.5)))*a;
@@ -953,8 +970,8 @@ impl Renderer {
         let mut verts = Vec::with_capacity(order.len());
         for s in order {
             let sheet = match s.kind {
-                0 => Some(0), 9 => Some(1), 8 => Some(2), 10 => Some(3),
-                11 | 12 => Some(4), 7 | 13 => Some(5), _ => None,
+                0 => Some(0), 9 => Some(1), 8 | 13 => Some(2), 10 => Some(3),
+                11 | 12 => Some(4), 7 => Some(5), _ => None,
             };
             let mut cell = s.axis.extend(0.).to_array();
             let mut bounds = [0.; 4];
