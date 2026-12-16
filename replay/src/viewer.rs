@@ -43,6 +43,7 @@ pub struct Viewer {
     auto: bool,
     rate: f32,
     bench: Option<Vec<f32>>,
+    zoom_cuts: Vec<(usize, i32)>,
     cues: Vec<crate::sound::Cue>,
     hud_ready: bool,
     textures: hud::Textures,
@@ -58,6 +59,17 @@ impl Viewer {
             .position(|p| p.at(t).is_some_and(|p| p.hp > 0))
             .unwrap_or_default();
         let cues = vec![];
+        let mut zoom_cuts = Vec::new();
+        if bench && std::env::var("DUST_BENCH_CHASE").is_ok_and(|v| v == "zoom") {
+            for (slot, track) in d.tracks.iter().enumerate() {
+                for pair in track.poses.windows(2) {
+                    if pair[0].fov >= 30. && pair[1].fov < 30. && pair[1].scoped {
+                        zoom_cuts.push((slot, pair[1].tick));
+                    }
+                }
+            }
+            zoom_cuts.sort_by_key(|&(_, tick)| tick);
+        }
         Self {
             impacts: vec![],
             hud_ready: false,
@@ -79,6 +91,7 @@ impl Viewer {
             auto: true,
             rate: 0.,
             bench: bench.then(Vec::new),
+            zoom_cuts,
         }
     }
     pub fn prepare_scene(&mut self, renderer: &Renderer) {
@@ -215,10 +228,16 @@ impl Viewer {
             .map(|h| (h.3 as f32 / 60.).min(1.) * (1. - (self.t - h.0 as f32) / (secs * self.d.hz)))
             .fold(0., f32::max)
     }
-    /// View punch: own shots kick the view up and recover; hits shake it.
-    fn punch(&self, mut p: Pose) -> Pose {
+    /// Keep camera motion separate from recorded aim and world animation.
+    fn punch(&self, mut p: Pose) -> (Pose, f32) {
         if self.free.is_some() {
-            return p;
+            p.fov = 90.;
+            return (p, 0.);
+        }
+        if let Some([pitch, yaw, roll]) = p.punch {
+            p.pitch = (p.pitch + pitch).clamp(-89.9, 89.9);
+            p.yaw += yaw;
+            return (p, roll);
         }
         let id = self.d.tracks[self.player].id;
         let hz = self.d.hz;
@@ -236,7 +255,7 @@ impl Viewer {
             p.pitch += shake * 2.2 * w.sin();
             p.yaw += shake * 1.6 * (w * 1.37).cos();
         }
-        p
+        (p, 0.)
     }
     fn toggle_play(&mut self) {
         if self.t >= self.d.end() {
@@ -476,7 +495,11 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
             let i = samples.len();
             // Reproducible in-motion sequence through different players and rounds.
             let k = &self.d.kills;
-            if !k.is_empty() {
+            if !self.zoom_cuts.is_empty() {
+                let (player, tick) = self.zoom_cuts[(i / 90 * 7) % self.zoom_cuts.len()];
+                self.player = player;
+                self.t = tick as f32 + ((i % 90) as f32 - 40.) * self.d.hz / 180.;
+            } else if !k.is_empty() {
                 let event = &k[((i / 90) * 13) % k.len()];
                 self.t = (event.tick as f32 - (90 - i % 90) as f32 * self.d.hz / 60.)
                     .max(self.d.rounds[0].start as f32);
@@ -652,13 +675,13 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                     );
                     return;
                 };
-                let p = self.punch(p);
+                let (p, roll) = self.punch(p);
                 let forward = p.forward();
                 let eye = p.eyes();
-                let fov = if p.scoped { 40_f32 } else { 90_f32 };
+                let fov = p.fov.clamp(5., 120.);
                 let vfov = 2. * ((fov.to_radians() * 0.5).tan() * 0.75).atan();
-                let vp = Mat4::perspective_rh_gl(vfov, rect.aspect_ratio(), 1.5, 11000.)
-                    * Mat4::look_to_rh(eye, forward, Vec3::Z);
+                let camera = Mat4::from_rotation_z(roll.to_radians()) * Mat4::look_to_rh(eye, forward, Vec3::Z);
+                let vp = Mat4::perspective_rh_gl(vfov, rect.aspect_ratio(), 1.5, 11000.) * camera;
                 let mut dynamic = Vec::with_capacity(3);
                 let smokes = actors::smokes(&self.d,self.t);
                 let smoked = smokes.iter().any(|m| m.contains(eye));
@@ -684,7 +707,7 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                         dynamic,
                         draws,
                         hands: Mat4::perspective_rh_gl(2. * ((68_f32.to_radians() * 0.5).tan() * 0.75).atan(), rect.aspect_ratio(), 0.5, 400.)
-                            * Mat4::look_to_rh(eye, forward, Vec3::Z),
+                            * camera,
                         hands_model: Mat4::from_translation(eye)
                             * Mat4::from_rotation_z(p.yaw.to_radians())
                             * Mat4::from_rotation_y(p.pitch.to_radians()),

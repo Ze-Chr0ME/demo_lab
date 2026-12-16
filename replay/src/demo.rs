@@ -4,6 +4,9 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fs, path::Path, time::Instant};
 
+#[path = "camera.rs"]
+mod camera;
+
 #[derive(Clone, Copy, Default, Serialize, Deserialize, Debug)]
 pub struct Pose {
     pub tick: i32,
@@ -11,6 +14,9 @@ pub struct Pose {
     pub yaw: f32,
     pub pitch: f32,
     pub eye: f32,
+    pub fov: f32,
+    pub duck: f32,
+    pub punch: Option<[f32; 3]>,
     pub velocity: [f32;2],
     pub cycle:f32,
     pub air_since:i32,
@@ -70,6 +76,11 @@ impl Track {
                 a.yaw += delta(a.yaw, b.yaw);
                 a.pitch += delta(a.pitch, b.pitch);
                 a.eye += (b.eye - a.eye) * f;
+                a.duck += (b.duck - a.duck) * f;
+                a.fov += (b.fov - a.fov) * f;
+                if let (Some(x), Some(y)) = (a.punch, b.punch) {
+                    a.punch = Some(Vec3::from(x).lerp(y.into(), f).into());
+                }
                 a.cycle+=(b.cycle-a.cycle)*f;
                 for (u,v) in a.velocity.iter_mut().zip(b.velocity){ *u+=(v-*u)*f; }
             }
@@ -205,6 +216,9 @@ impl Extend<PlayerState> for Segment {
                 yaw: r.yaw,
                 pitch: r.pitch,
                 eye: if r.is_crouched { 46. } else { 64. },
+                fov: if r.is_scoped { 40. } else { 90. },
+                duck: if r.is_crouched { 1. } else { 0. },
+                punch: None,
                 velocity:[r.velocity_x.unwrap_or_default(),r.velocity_y.unwrap_or_default()],
                 cycle:0.,
                 air_since:if r.is_jumping {r.tick}else{-1},
@@ -259,7 +273,7 @@ impl Demo {
             use std::hash::{DefaultHasher, Hash, Hasher};
             let mut h = DefaultHasher::new();
             (path.canonicalize().ok(), meta.len(), meta.modified().ok()).hash(&mut h);
-            d.cache_dir().join(format!("v11-{:016x}.bin", h.finish()))
+            d.cache_dir().join(format!("v12-{:016x}.bin", h.finish()))
         });
         if let Some(file) = &cache
             && let Ok(raw) = fs::read(file)
@@ -501,6 +515,7 @@ impl Demo {
                         p.defuse_since = prev.defuse_since;
                     }
                     p.eye = prev.eye + (p.eye - prev.eye).clamp(-2., 2.);
+                    p.duck = (64. - p.eye) / 18.;
                     let speed=glam::Vec2::from(p.velocity).length();
                     // Integrate stride phase once, independent of render rate or seeks.
                     p.cycle=prev.cycle+(speed/136.).clamp(0.,1.35)/hz;
@@ -512,6 +527,9 @@ impl Demo {
                 }
                 prev = *p;
             }
+        }
+        if let Err(e) = camera::read(&parser, &mut tracks, hz, last) {
+            eprintln!("Using estimated camera motion for unavailable samples: {e}");
         }
         let next_round = |tick: i32| rounds.iter().find(|r| r.start > tick).map_or(last, |r| r.start);
         let feet = |id: u64, tick: i32| tracks.iter().find(|t| t.id == id).and_then(|t| t.at(tick as f32));
@@ -705,6 +723,12 @@ mod tests {
         assert!(d.shots.windows(2).all(|ss| ss[0].0 <= ss[1].0));
         assert_eq!(d.items[0], "");
         assert!(d.tracks.iter().flat_map(|t| &t.poses).any(|p| p.clip.is_some_and(|n| n > 0)));
+        let poses = || d.tracks.iter().flat_map(|t| &t.poses);
+        assert!(poses().all(|p| (5.0..=120.0).contains(&p.fov) && (0.0..=1.0).contains(&p.duck)));
+        let deep = poses().filter(|p| p.scoped && p.fov < 30.).count();
+        let partial = poses().filter(|p| p.duck > 0. && p.duck < 1.).count();
+        let punch = poses().filter(|p| p.punch.is_some_and(|a| a[0].abs() > 0.1)).count();
+        eprintln!("{deep} high zoom, {partial} intermediate crouch, {punch} view punch samples");
         let mut paths = HashMap::new();
         for &(tick, _, kind, id) in &d.flights {
             if let Some((prev, earlier)) = paths.insert(id, (tick, kind)) {

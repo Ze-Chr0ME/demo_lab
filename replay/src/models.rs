@@ -406,7 +406,7 @@ impl Library{
                 let yaw=p.yaw.to_radians();
                 let speed=Vec2::from_angle(-yaw).rotate(Vec2::from(p.velocity));
                 let air=if p.air_since<0{-1.}else{(t-p.air_since as f32)/d.hz};
-                let mut pose=self.movement[item.map_or(0,|m|m.kind)].pose(speed,(64.-p.eye)/18.,air,p.cycle,skel.rig.names.len());
+                let mut pose=self.movement[item.map_or(0,|m|m.kind)].pose(speed,p.duck,air,p.cycle,skel.rig.names.len());
                 if let Some((clip,f))=action{
                     let layer=clip.main.pose(f);
                     for (n,name) in skel.rig.names.iter().enumerate(){

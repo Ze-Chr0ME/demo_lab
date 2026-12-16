@@ -61,6 +61,10 @@ uses VSync and stops continuous rendering when paused.
 
 Awpy decodes the demo into per-player tracks, rounds, events, item drops and projectile
 positions. The viewer interpolates recorded position and eye angles between ticks.
+True view also reads eye height, crouch amount, zoom levels and view punch from
+the recorded player and camera fields. Zoom uses the recorded start, target and
+duration with a smooth interpolation curve. Missing fields fall back to estimated
+eye height, a single zoom level and event-based camera motion.
 
 **Models and animation.** Players use the recorded character definition for each round, resolved
 through the installed item catalog. Missing definitions use Phoenix for T or SAS for CT.
@@ -84,7 +88,8 @@ cadence is approximate because the demo omits individual decoy shots.
 **Shots and damage.** Shots show muzzle
 flashes and tracers. Sparks and wall marks use recorded impact coordinates when available,
 otherwise a ray from the player's recorded aim. The fallback misses spread and penetration.
-Hit spray and nearby stains follow damage events. View punch, damage shake and the scope mask are approximations.
+Hit spray and nearby stains follow damage events. Punch recovery, damage shake
+and the scope mask are approximations.
 
 **Lighting.** The map combines baked irradiance and sun shadows with material normals
 and roughness. An ACES-like curve uses the global post-process white point and a fixed
@@ -111,8 +116,8 @@ and stereo pan. Burning areas track camera movement until the recorded end tick.
 Seeking into a fire resumes the loop at the matching sample. Smoke and fire have
 separate end cues. Pausing holds active sounds and speeds above 2× mute playback.
 
-**Limitations.** The viewer omits client prediction, exact eye-height transitions,
-multiple zoom levels, audio reverb and occlusion, moving map objects and translucent
+**Limitations.** The viewer omits client prediction, audio reverb and occlusion,
+moving map objects and translucent
 overlays. Timers assume standard competitive settings.
 Older demos use the currently installed map layout.
 
@@ -127,6 +132,7 @@ These environment variables are for development:
 | `DUST_CAPTURE_UI=<dir>` | Benchmark: dump whole-window screenshots, HUD included |
 | `DUST_BENCH_CHASE=1\|top\|victim\|hit\|nade\|fire` | Benchmark behind the killer, overhead, at a body, in slow motion on hit, following grenades or looking at fire |
 | `DUST_BENCH_CHASE=burst\|smoke` | Slow-motion grenade bursts or matching views before, during and after a blast in smoke |
+| `DUST_BENCH_CHASE=zoom` | Replay transitions into high magnification in True view |
 | `DUST_BENCH_LANDED=1` | With `nade`, hold on where the grenade lands |
 | `DUST_SCOREBOARD=1` | Always show the scoreboard |
 | `DUST_AUTOPLAY=1` | Start playing without taking focus |
