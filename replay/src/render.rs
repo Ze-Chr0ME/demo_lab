@@ -327,6 +327,11 @@ void main(){
         r=right*d.x+up*d.y;
         u=(up*d.x-right*d.y)*(params.y==15.?0.042:0.18);
     }
+    // Tilt the blast halo over the ground so the depth test doesn't slice
+    // through its bright center on low detonations.
+    if(params.y==17.){
+        u=normalize(mix(up, cross(vec3(0,0,1),right), params.w==0.?0.98:0.50));
+    }
     vec3 w=center+(r*corner.x+u*corner.y)*params.x;
     gl_Position=vp*vec4(w,1);
     uv=corner; p=params; a=alpha;
@@ -394,8 +399,11 @@ void main(){
         finalColor=vec4(tint*f*a,0.);
     }else if(kind==17.){
         // Composite the bright core as a bounded glow in display space.
-        float d=exp(-dot(uv,uv)*5.)*a;
+        float d=exp(-dot(uv,uv)*(seed==0.?5.:3.))*a*(1.-smoothstep(0.72,1.,length(uv)));
         vec3 c=mix(vec3(1.,0.63,0.31),vec3(1.,0.96,0.84),sqrt(d));
+        if(seed>0.){
+            c=mix(vec3(1.,0.93,0.84),vec3(1.,0.32,0.03),smoothstep(0.16,0.36,age));
+        }
         finalColor=vec4(c*d,d*0.98);
     }else if(kind==13.){
         vec4 f=textured?texture(blast_smoke,flame_uv):vec4(vec3(0.62),1.-smoothstep(0.3,0.8,length(uv)));
@@ -407,19 +415,23 @@ void main(){
     }else if(kind==8.){
         vec4 f=textured?texture(blast_smoke,flame_uv):vec4(vec3(0.62),1.-smoothstep(0.3,0.8,length(uv)));
         float d=f.a*a*(1.-smoothstep(0.52,0.94,length(uv)));
-        float heat=1.-smoothstep(0.06,0.39,age);
+        float heat=1.-smoothstep(0.05,0.40,age);
         float rim=clamp((f.r-0.53)*3.2,0.,1.);
         vec3 soot=vec3(0.082,0.065,0.059)*(0.86+rim*0.65);
-        vec3 hot=mix(vec3(0.48,0.085,0.023),vec3(1.,0.52,0.21),smoothstep(0.76,1.,heat));
-        vec3 c=mix(soot,hot*(0.62+rim*0.52),heat);
+        vec3 hot=mix(vec3(0.52,0.085,0.025),vec3(1.,0.47,0.15),smoothstep(0.85,1.,heat));
+        vec3 c=mix(soot,hot*(0.42+rim*0.80),heat);
+        c+=vec3(0.45,0.045,0.005)*rim*smoothstep(0.15,0.31,age)*(1.-smoothstep(0.34,0.46,age));
         finalColor=vec4(c*d,d);
     }else if(kind==10.){
         float t=textured?texture(blast_fire,flame_uv).r:exp(-dot(uv,uv)*9.);
-        float d=min(t*a*2.7,1.)*(1.-smoothstep(0.71,1.,age));
-        float core=smoothstep(0.05,0.51,t);
-        vec3 c=mix(vec3(1.,0.66,0.30),vec3(1.,0.92,0.80),core);
-        c=mix(c,vec3(0.88,0.25,0.065)+core*vec3(0.12,0.18,0.10),smoothstep(0.25,0.60,age));
-        c*=1.-0.80*smoothstep(0.63,0.95,age);
+        // Use the sheet's radiance to stagger cooling across each lobe.
+        // At the end only the hottest filaments shine through the soot.
+        float core=smoothstep(0.08,0.56,t);
+        float cool=age+0.12*(1.-core);
+        float d=min(t*a*2.5,1.)*(1.-smoothstep(0.76,1.08,cool));
+        vec3 c=mix(vec3(1.,0.59,0.20),vec3(1.,0.91,0.73),core);
+        c=mix(c,vec3(0.73,0.14,0.04)+core*vec3(0.27,0.32,0.06),smoothstep(0.28,0.60,cool));
+        c*=1.-0.85*smoothstep(0.63,0.97,cool);
         finalColor=vec4(c*d,d*0.97);
     }else if(kind==11. || kind==12.){
         vec3 f=textured?texture(spray,flame_uv).rgb:vec3(exp(-dot(uv,uv)*9.));
@@ -968,7 +980,12 @@ impl Renderer {
         let right = (at(1., 0.) - at(-1., 0.)).normalize_or_zero();
         let up = (at(0., 1.) - at(0., -1.)).normalize_or_zero();
         let mut order: Vec<_> = v.sprites.iter().collect();
-        order.sort_by(|a, b| b.pos.distance_squared(v.eye).total_cmp(&a.pos.distance_squared(v.eye)));
+        // The small HE halo overlays its own puffs but still depth-tests against the map.
+        let depth = |s: &Sprite| {
+            let d = s.pos.distance_squared(v.eye);
+            if s.kind == 17 && s.seed == 1. { (d.sqrt() - s.size).max(0.).powi(2) } else { d }
+        };
+        order.sort_by(|a, b| depth(b).total_cmp(&depth(a)));
         let mut verts = Vec::with_capacity(order.len());
         for s in order {
             let sheet = match s.kind {

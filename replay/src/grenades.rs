@@ -58,6 +58,11 @@ fn he(o: &mut Out, lights: &mut Vec<Light>, pos: Vec3, a: f32, scale: f32) {
         });
         o.add(17, c + Vec3::Z * 12., scale * (235. + 250. * a), a, 0., (k * 2.8).min(1.));
     }
+    // A smaller halo shines through the near side as the fireball expands.
+    if a < 0.53 {
+        let k = (0.36 + 2.8 * a).min(0.82) * ((0.53 - a) / 0.32).min(1.);
+        o.add(17, c + Vec3::Z * 30., scale * (76. + 220. * a), a, 1., k);
+    }
     // The smoke lobes are already visible against the first flash. Keep the
     // low ones near the ground while the upper ones climb and cool first.
     let spread = 1. - (-a * 6.).exp();
@@ -74,12 +79,12 @@ fn he(o: &mut Out, lights: &mut Vec<Light>, pos: Vec3, a: f32, scale: f32) {
         let p = c + scale * (off * (0.35 + 0.65 * spread) + Vec3::Z * a * height * 43.);
         let radius = scale * (53. + 35. * hash(f + 9.)) * (0.37 + 0.63 * spread);
         let fade = ((life - a) / (life - 0.48)).clamp(0., 1.);
-        o.add(8, p, radius, a / life, f, (0.24 + 0.38 * spread * spread) * fade);
+        o.add(8, p, radius, a / life, f, (0.18 + 0.44 * spread * spread) * fade);
         if a < 0.66 {
             let t = a / 0.66;
             // Pair flame and smoke at the same depth so each lobe glows
             // from within, including those on the near side of the blast.
-            o.add(10, p, radius * 1.35, t, f, (1.25 - height * 0.66) * (1. - t * t));
+            o.add(10, p, radius * 1.35, t, f, (1.2 - height * 0.78) * (1. - t * t));
         }
     }
     // Spark trails: gravity -500, ~0.5 s.
