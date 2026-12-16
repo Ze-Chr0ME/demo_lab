@@ -17,9 +17,9 @@ out vec4 finalColor;
 // GRADE
 // Linear radiance fitted to the street, mid doors and B tunnel clips.
 // The sand tint dissipates while the sky contribution stays neutral.
-const vec3 ambient_color=vec3(.69,.60,.59);
-const vec3 sun_color=vec3(.30,.25,.24);
-const vec3 early_tint=vec3(1.23,1.,.66);
+const vec3 ambient_color=vec3(.66,.59,.56);
+const vec3 sun_color=vec3(.44,.36,.33);
+const vec3 early_tint=vec3(1.23,1.,.65);
 
 vec2 fieldAt(vec3 p) {
     vec3 uv=(p-vec3(0,0,4))/(vec3(textureSize(arrival,0))*16.)+0.5;
@@ -64,7 +64,9 @@ void main(){
         // Include the shadow cast by the elevated crown as well as
         // the footprint. A single ground sample misses the shaded rim.
         float cover=min(rangeAt(q),rangeAt(q+sun*62.));
-        shadow=(1.-smoothstep(spread-15.,spread+24.,cover))*fade*min(spread/65.,1.)*.43;
+        float contact=rangeAt(ground+vec3(0,0,40.))-15.;
+        cover=min(cover,contact);
+        shadow=(1.-smoothstep(spread-5.,spread+30.,cover))*fade*min(spread/65.,1.)*.51;
         shadow*=gaps(center+q,0.);
     }
     if(stop<=start && shadow==0.) discard;
@@ -75,7 +77,7 @@ void main(){
     float t=start+stepLen*jitter;
     vec3 phase=vec3(params.w,params.w*.71,-age*motion.x*.012);
     float growth=min(1.,max(spread/180.,age*.5));
-    float tint=(1.-team)*(1.-smoothstep(8.,16.,age));
+    float tint=(1.-team)*(1.-smoothstep(7.,13.,age));
     for(int i=0;i<122 && t<stop && T>.02;i++){
         vec3 p=ro+rd*t;
         vec2 f=fieldAt(p);
@@ -97,7 +99,7 @@ void main(){
         // The coarse lobes carry the silhouette. Fine noise mostly affects
         // extinction, so it cannot produce detached spikes around the rim.
         float skirt=1.-smoothstep(-10.,75.,p.z);
-        float offset=growth*(skirt*24.-9.)+n*10.+coarse*6.;
+        float offset=growth*(skirt*25.-10.)+n*10.+coarse*6.;
         float shape=edge+clamp(offset,-23.,26.);
         float z=p.z+48.;
         float d=smoothstep(-14.,19.,shape)*smoothstep(-2.,20.,spread-z);
@@ -105,7 +107,7 @@ void main(){
         // Dissipate tenuous pockets near the crown first. The remaining
         // lobes stay dense enough to read as separate wisps at ground level.
         if(fade<1.){
-            float erosion=1.04-3.3*fade+.008*p.z;
+            float erosion=1.04-3.1*fade+.011*p.z;
             d*=smoothstep(erosion-.45,erosion+.4,n*1.2);
         }
         d*=gaps(p+center,n);
@@ -119,19 +121,20 @@ void main(){
             // The flattened cloud's side facing away from the sun is in its
             // own shadow.
             vec3 normal=normalize(vec3(p.xy,(z-30.)*.8));
-            sunlit*=smoothstep(-.2,.6,dot(normal,sun));
+            sunlit*=smoothstep(.16,.76,dot(normal,sun));
             vec3 coord=(static_light*vec4(p+center,1.)).xyz*.5+.5;
+            sunlit*=.24+.76*smoothstep(18.,101.,z);
             sunlit*=textureLod(statics,vec3(coord.xy,coord.z-.0006),0.);
             // Ambient: sky visibility, darker undersides and interior.
             vec3 sky=.93*f.y+.07*vec3(1.1,.9,.65);
-            float amb=(.47+.53*highZ+.06*n)*(lighting.x/.6);
+            float amb=(.53+.47*highZ+.055*n)*(lighting.x/.6);
             amb*=1.-lighting.z*.48*smoothstep(38.,138.,edge);
-            vec3 lin=ambient_color*sky*amb
+            vec3 lin=ambient_color*sky*amb*mix(vec3(1.08,1.,.94),vec3(.94,1.,1.14),highZ)
                     +sun_color*(lighting.y/.35)*sunlit*(.84+.16*n);
             // A short directional derivative shades each lobe, including
             // the small folds within the larger silhouette.
             vec4 up=textureLod(billows,lowUV+sun*(.02*scales.x),0.);
-            float slope=(low.g-up.g)*12.+(low.b-up.b)*7.+fine*.52;
+            float slope=(low.g-up.g)*11.+(low.b-up.b)*6.+fine*.61;
             lin*=clamp(1.+slope*(.18+.23*highZ),.60,1.50);
             vec3 color=grade(lin*mix(vec3(1.),early_tint,tint));
             acc+=T*(1.-k)*color;
