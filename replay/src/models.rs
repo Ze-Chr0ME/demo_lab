@@ -198,6 +198,13 @@ impl Assets{
             };
             match load(){Ok(item)=>{items.insert(id.to_owned(),item);},Err(e)=>eprintln!("Skipping {id}: {e:#}")}
         }
+        for (id,path) in [("defuser","weapons/models/defuser/defuser.vmdl")]{
+            let mut load=||->Result<Mesh>{
+                let model=Model::read(&Resource::parse(&a.read(path)?)?)?;
+                buffers.append(a,&model,None,textures,|_|true)
+            };
+            match load(){Ok(mesh)=>{items.insert(id.to_owned(),Item{mesh,kind:2,view:Actions::default(),world:Actions::default()});},Err(e)=>eprintln!("Skipping {id}: {e:#}")}
+        }
         eprintln!("AnimGraph 2: {} item models, {} skinned vertices",items.len(),buffers.vertices.len());
         let deaths=["chest_a","chest_b","gut_a","gut_b","rknee_a","rknee_b","rshoulder"].iter().filter_map(|n|{
             let path=format!("animation/anims/world/shared/death_{n}.vnmclip");
@@ -261,6 +268,16 @@ impl Library{
             }
         }
         self.bodies(d,t,poses,&mut draws);
+        let tick=t as i32;
+        for g in d.drops.iter().take_while(|g|g.start<=tick){
+            if tick>=g.end{continue}
+            let Some(item)=self.items.get(key(&g.item,false)).or_else(||self.items.get(g.item.as_str())) else{continue};
+            // Guns lie on their side; the kit and C4 sit flat.
+            let flat=matches!(g.item.as_str(),"c4"|"defuser");
+            let lie=if flat{Mat4::IDENTITY}else{Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2)};
+            let base=Mat4::from_translation(Vec3::from(g.pos)+Vec3::Z*if flat{0.5}else{1.5})*Mat4::from_rotation_z(g.yaw.to_radians())*lie;
+            draws.push(item.mesh.draw(base,&[],false));
+        }
         draws
     }
     fn bodies(&self,d:&Demo,t:f32,poses:&[Option<Pose>],draws:&mut Vec<Draw>){

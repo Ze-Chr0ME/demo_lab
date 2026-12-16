@@ -21,6 +21,7 @@ pub struct Pose {
     pub armor: u8,
     pub scoped: bool,
     pub bomb: bool,
+    pub kit: bool,
     pub item: u16,
 }
 impl Pose {
@@ -88,6 +89,16 @@ pub struct Effect {
     pub pos: [f32; 3],
     pub smoke: bool,
 }
+/// Something lying on the ground: a dropped weapon or grenade, a defuse kit, or the C4.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Drop {
+    pub start: i32,
+    pub end: i32,
+    pub item: String,
+    pub pos: [f32; 3],
+    pub yaw: f32,
+    pub planted: bool,
+}
 #[derive(Serialize, Deserialize)]
 pub struct Demo {
     pub hz: f32,
@@ -100,6 +111,7 @@ pub struct Demo {
     pub flashes: Vec<(i32, u64, f32)>,
     pub bomb: Vec<(i32, String, [f32; 3])>,
     pub flights: Vec<(i32, [f32; 3])>,
+    pub drops: Vec<Drop>,
 }
 // Convert each keyframe segment as it decodes. Keeping millions of full PlayerState
 // values (including inventory strings) until the last segment finishes is expensive.
@@ -151,6 +163,7 @@ impl Extend<PlayerState> for Segment {
                 armor: r.armor.clamp(0, 100) as u8,
                 scoped: r.is_scoped,
                 bomb: r.has_bomb,
+                kit: r.has_defuser,
                 item: item as u16,
             });
         }
@@ -165,7 +178,7 @@ impl Demo {
             use std::hash::{DefaultHasher, Hash, Hasher};
             let mut h = DefaultHasher::new();
             (path.canonicalize().ok(), meta.len(), meta.modified().ok()).hash(&mut h);
-            d.cache_dir().join(format!("v2-{:016x}.bin", h.finish()))
+            d.cache_dir().join(format!("v3-{:016x}.bin", h.finish()))
         });
         if let Some(file) = &cache
             && let Ok(raw) = fs::read(file)
@@ -224,7 +237,7 @@ impl Demo {
             .iter()
             .filter_map(|s| Some((s.tick, s.victim_steamid?, s.duration)))
             .collect();
-        let bomb = events
+        let bomb: Vec<(i32, String, [f32; 3])> = events
             .bomb
             .iter()
             .map(|s| {
@@ -239,6 +252,10 @@ impl Demo {
                 )
             })
             .collect();
+        let item_events = parser.item_events().unwrap_or_else(|e| {
+            eprintln!("Item events unavailable: {e:#}");
+            vec![]
+        });
         let projectiles = parser.projectiles()?;
         let effects = projectiles
             .smokes
@@ -313,6 +330,75 @@ impl Demo {
                 prev = *p;
             }
         }
+        let next_round = |tick: i32| rounds.iter().find(|r| r.start > tick).map_or(last, |r| r.start);
+        let feet = |id: u64, tick: i32| tracks.iter().find(|t| t.id == id).and_then(|t| t.at(tick as f32));
+        let mut drops = vec![];
+        for (i, e) in item_events.iter().enumerate() {
+            let (Some(x), Some(y), Some(z)) = (e.x, e.y, e.z) else { continue };
+            if e.action != "drop" || e.item == "c4" {
+                continue;
+            }
+            let mut pos = Vec3::new(x, y, z);
+            let owner = e.steamid.and_then(|id| feet(id, e.tick));
+            if let Some(p) = owner
+                && (pos.z - p.xyz[2]).abs() < 100.
+            {
+                pos.z = p.xyz[2];
+            }
+            let end = item_events[i + 1..]
+                .iter()
+                .find(|p| {
+                    p.action == "pickup"
+                        && p.item == e.item
+                        && p.x.zip(p.y).is_some_and(|(px, py)| (px - pos.x).hypot(py - pos.y) < 160.)
+                })
+                .map_or(i32::MAX, |p| p.tick)
+                .min(next_round(e.tick));
+            drops.push(Drop {
+                start: e.tick,
+                end,
+                item: e.item.clone(),
+                pos: pos.into(),
+                yaw: owner.map_or((i * 47 % 360) as f32, |p| p.yaw + 70.),
+                planted: false,
+            });
+        }
+        // A CT carrying a kit drops it on death; it lies there until someone else's kit appears nearby.
+        for k in &kills {
+            let k: &Kill = k;
+            let Some(p) = feet(k.victim, k.tick - 1) else { continue };
+            if !p.kit {
+                continue;
+            }
+            let end = next_round(k.tick);
+            let taken = tracks
+                .iter()
+                .filter(|t| t.id != k.victim)
+                .filter_map(|t| {
+                    let i = t.poses.partition_point(|q| q.tick <= k.tick);
+                    t.poses[i..]
+                        .windows(2)
+                        .take_while(|w| w[1].tick < end)
+                        .find(|w| !w[0].kit && w[1].kit && w[1].pos().distance(p.pos()) < 96.)
+                        .map(|w| w[1].tick)
+                })
+                .min()
+                .unwrap_or(end);
+            drops.push(Drop { start: k.tick, end: taken, item: "defuser".into(), pos: p.xyz, yaw: p.yaw + 35., planted: false });
+        }
+        for (i, (tick, event, pos)) in bomb.iter().enumerate() {
+            let planted = event == "finish_plant" || event == "plant";
+            if event != "drop" && !planted {
+                continue;
+            }
+            let end = if planted {
+                next_round(*tick)
+            } else {
+                bomb[i + 1..].iter().map(|b| b.0).next().unwrap_or(i32::MAX).min(next_round(*tick))
+            };
+            drops.push(Drop { start: *tick, end, item: "c4".into(), pos: *pos, yaw: 0., planted });
+        }
+        drops.sort_by_key(|d| d.start);
         let demo = Demo {
             hz,
             tracks,
@@ -324,6 +410,7 @@ impl Demo {
             flashes,
             bomb,
             flights,
+            drops,
         };
         eprintln!(
             "Decoded {} rounds, {} players, {} kills, {} effects in {:.2?}",

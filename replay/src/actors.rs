@@ -96,7 +96,8 @@ let mut inside = false;
         .find(|e| e.0 <= tick && e.0 >= d.rounds[d.round_at(t)].start)
         && matches!(event.as_str(), "drop" | "finish_plant")
     {
-        scene.oval(Vec3::from(*pos) + Vec3::Z * 3., 7., 3., [238, 85, 58]);
+        // The C4 model itself is drawn by models::Library; keep only a faint marker for spotting.
+        let _ = pos;
     }
     (scene.0, inside)
 }
