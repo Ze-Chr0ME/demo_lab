@@ -1,0 +1,25 @@
+{
+  "_note": "Reference estimates for the Compare page, used only where your own demos don't hold enough player-matches of that rank (Premier brackets are measured from your lobbies when they do). Rough averages of public rank stats, rounded; per-round values. K/D, rating and ADR average about the same at every rank (every kill is someone's death), so the ranks differ mostly in headshots, KAST, utility and trades.",
+  "premier": [
+    { "id": "0", "label": "0 – 4,999", "min": 0, "max": 4999, "color": "#b0c3d9", "stats": { "rating": 1.0, "kd": 1.0, "adr": 76, "kast": 68, "hs": 36, "kpr": 0.68, "dpr": 0.68, "openWin": 50, "tradeKpr": 0.1, "utilDmg": 3.0, "flashed": 0.22 } },
+    { "id": "5000", "label": "5,000 – 9,999", "min": 5000, "max": 9999, "color": "#5e98d9", "stats": { "rating": 1.0, "kd": 1.0, "adr": 76, "kast": 69, "hs": 40, "kpr": 0.68, "dpr": 0.68, "openWin": 50, "tradeKpr": 0.11, "utilDmg": 3.8, "flashed": 0.28 } },
+    { "id": "10000", "label": "10,000 – 14,999", "min": 10000, "max": 14999, "color": "#4b69ff", "stats": { "rating": 1.0, "kd": 1.0, "adr": 76, "kast": 70, "hs": 43, "kpr": 0.68, "dpr": 0.68, "openWin": 50, "tradeKpr": 0.12, "utilDmg": 4.6, "flashed": 0.33 } },
+    { "id": "15000", "label": "15,000 – 19,999", "min": 15000, "max": 19999, "color": "#8847ff", "stats": { "rating": 1.0, "kd": 1.0, "adr": 76, "kast": 71, "hs": 46, "kpr": 0.68, "dpr": 0.68, "openWin": 50, "tradeKpr": 0.13, "utilDmg": 5.4, "flashed": 0.38 } },
+    { "id": "20000", "label": "20,000 – 24,999", "min": 20000, "max": 24999, "color": "#d32ce6", "stats": { "rating": 1.0, "kd": 1.0, "adr": 76, "kast": 72, "hs": 48, "kpr": 0.68, "dpr": 0.68, "openWin": 50, "tradeKpr": 0.14, "utilDmg": 6.2, "flashed": 0.43 } },
+    { "id": "25000", "label": "25,000 – 29,999", "min": 25000, "max": 29999, "color": "#eb4b4b", "stats": { "rating": 1.0, "kd": 1.0, "adr": 76, "kast": 72.5, "hs": 50, "kpr": 0.68, "dpr": 0.68, "openWin": 50, "tradeKpr": 0.15, "utilDmg": 7.0, "flashed": 0.48 } },
+    { "id": "30000", "label": "30,000+", "min": 30000, "max": 99999, "color": "#ffd700", "stats": { "rating": 1.0, "kd": 1.0, "adr": 76, "kast": 73, "hs": 52, "kpr": 0.68, "dpr": 0.68, "openWin": 50, "tradeKpr": 0.16, "utilDmg": 7.8, "flashed": 0.52 } }
+  ],
+  "faceit": [
+    { "id": "1", "label": "Level 1", "elo": "100 – 500", "color": "#eeeeee", "stats": { "rating": 1.0, "kd": 1.0, "adr": 76, "kast": 67, "hs": 34, "kpr": 0.68, "dpr": 0.68, "openWin": 50, "tradeKpr": 0.09, "utilDmg": 2.6, "flashed": 0.2 } },
+    { "id": "2", "label": "Level 2", "elo": "501 – 750", "color": "#1ce400", "stats": { "rating": 1.0, "kd": 1.0, "adr": 76, "kast": 68, "hs": 37, "kpr": 0.68, "dpr": 0.68, "openWin": 50, "tradeKpr": 0.1, "utilDmg": 3.1, "flashed": 0.24 } },
+    { "id": "3", "label": "Level 3", "elo": "751 – 900", "color": "#1ce400", "stats": { "rating": 1.0, "kd": 1.0, "adr": 76, "kast": 68.5, "hs": 39, "kpr": 0.68, "dpr": 0.68, "openWin": 50, "tradeKpr": 0.11, "utilDmg": 3.6, "flashed": 0.27 } },
+    { "id": "4", "label": "Level 4", "elo": "901 – 1050", "color": "#ffc800", "stats": { "rating": 1.0, "kd": 1.0, "adr": 76, "kast": 69, "hs": 41, "kpr": 0.68, "dpr": 0.68, "openWin": 50, "tradeKpr": 0.11, "utilDmg": 4.1, "flashed": 0.3 } },
+    { "id": "5", "label": "Level 5", "elo": "1051 – 1200", "color": "#ffc800", "stats": { "rating": 1.0, "kd": 1.0, "adr": 76, "kast": 69.5, "hs": 43, "kpr": 0.68, "dpr": 0.68, "openWin": 50, "tradeKpr": 0.12, "utilDmg": 4.6, "flashed": 0.33 } },
+    { "id": "6", "label": "Level 6", "elo": "1201 – 1350", "color": "#ffc800", "stats": { "rating": 1.0, "kd": 1.0, "adr": 76, "kast": 70, "hs": 44, "kpr": 0.68, "dpr": 0.68, "openWin": 50, "tradeKpr": 0.12, "utilDmg": 5.0, "flashed": 0.36 } },
+    { "id": "7", "label": "Level 7", "elo": "1351 – 1530", "color": "#ffc800", "stats": { "rating": 1.0, "kd": 1.0, "adr": 76, "kast": 70.5, "hs": 45, "kpr": 0.68, "dpr": 0.68, "openWin": 50, "tradeKpr": 0.13, "utilDmg": 5.5, "flashed": 0.39 } },
+    { "id": "8", "label": "Level 8", "elo": "1531 – 1750", "color": "#ff6309", "stats": { "rating": 1.0, "kd": 1.0, "adr": 76, "kast": 71, "hs": 47, "kpr": 0.68, "dpr": 0.68, "openWin": 50, "tradeKpr": 0.14, "utilDmg": 6.0, "flashed": 0.42 } },
+    { "id": "9", "label": "Level 9", "elo": "1751 – 2000", "color": "#ff6309", "stats": { "rating": 1.0, "kd": 1.0, "adr": 76, "kast": 71.5, "hs": 48, "kpr": 0.68, "dpr": 0.68, "openWin": 50, "tradeKpr": 0.14, "utilDmg": 6.6, "flashed": 0.45 } },
+    { "id": "10", "label": "Level 10", "elo": "2001+", "color": "#fe1f00", "stats": { "rating": 1.0, "kd": 1.0, "adr": 76, "kast": 72.5, "hs": 50, "kpr": 0.68, "dpr": 0.68, "openWin": 50, "tradeKpr": 0.15, "utilDmg": 7.4, "flashed": 0.5 } }
+  ],
+  "pro": { "id": "pro", "label": "Average pro (HLTV top 30)", "stats": { "rating": 1.05, "kd": 1.05, "adr": 77, "kast": 72, "hs": 47, "kpr": 0.7, "dpr": 0.66, "openWin": 50, "tradeKpr": 0.15, "utilDmg": 6.5 } }
+}

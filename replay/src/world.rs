@@ -1,0 +1,467 @@
+use anyhow::{Context, Result, ensure};
+use glam::{Mat4, Vec3, Vec4};
+use heatel::{
+    DirSource, Model, Resource, Texture, Vpk, kv3::Value, material::Material, texture::PixelFormat,
+};
+use rayon::prelude::*;
+use std::{collections::HashMap, path::Path, time::Instant};
+
+pub const SIDE: usize = 512;
+pub const MAP: &str = "maps/de_dust2.vpk";
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Vertex {
+    pub xyz: [f32; 3],
+    pub uv: [f32; 2],
+    pub light: [u16; 2],
+    pub tint: [u8; 4],
+    pub layer: f32,
+}
+pub struct Batch {
+    pub center: Vec3,
+    pub radius: f32,
+    pub start: i32,
+    pub count: i32,
+}
+pub struct World {
+    pub models:crate::models::Assets,
+    pub vertices: Vec<Vertex>,
+    pub indices: Vec<u32>,
+    pub batches: Vec<Batch>,
+    pub colors: Vec<Vec<u8>>,
+    pub indirect: Lightmap,
+    pub sun: Lightmap,
+}
+pub struct Lightmap {
+    pub w: i32,
+    pub h: i32,
+    pub data: Vec<u8>,
+}
+pub(crate) struct Archive {
+    pub src: DirSource,
+    map: Vpk,
+    pub pak: Vpk,
+}
+impl Archive {
+    pub fn kv(&self,name:&str)->Result<Value>{
+        let b=self.read(name)?;
+        Ok(Resource::parse(&b)?.data().context("Missing DATA block")??)
+    }
+    pub fn read(&self, name: &str) -> Result<Vec<u8>> {
+        Ok(heatel::read_from(
+            &self.src,
+            &[&self.map, &self.pak],
+            &format!("{name}_c"),
+        )?)
+    }
+    fn texture(&self, name: &str) -> Result<Texture> {
+        let mut bytes = self.read(name)?;
+        // A one-slice array has the same mip layout as a 2D texture. Only
+        // normalize the in-memory header for heatel, never edit the package.
+        let res = Resource::parse(&bytes)?;
+        let block = *res
+            .blocks()
+            .iter()
+            .find(|b| b.kind == *b"DATA")
+            .context("Missing texture header")?;
+        let i = block.offset as usize;
+        ensure!(
+            block.size >= 40 && bytes[i + 24..i + 26] == [1, 0],
+            "Expected one texture slice"
+        );
+        bytes[i + 2] &= !64;
+
+        // CS2 reports only the 12-byte compressed-mip header in the extra
+        // size. heatel expects that size to include the adjacent u32 table.
+        let end = i + block.size as usize;
+        let u32_at =
+            |b: &[u8], i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap()) as usize;
+        let start = i + 32 + u32_at(&bytes, i + 32);
+        for j in 0..u32_at(&bytes, i + 36) {
+            let entry = start + j * 12;
+            ensure!(entry + 12 <= end, "Invalid texture extras");
+            if u32_at(&bytes, entry) == 4 && u32_at(&bytes, entry + 8) == 12 {
+                let header = entry + 4 + u32_at(&bytes, entry + 4);
+                ensure!(header + 12 <= end, "Missing mip table");
+                let size = 12 + 4 * u32_at(&bytes, header + 8);
+                ensure!(header + size <= end, "Invalid mip count");
+                bytes[entry + 8..entry + 12].copy_from_slice(&(size as u32).to_le_bytes());
+            }
+        }
+        Ok(Texture::parse(&bytes)?)
+    }
+    fn light(&self, name: &str, fmt: PixelFormat) -> Result<Lightmap> {
+        let tex = self.texture(&format!("maps/de_dust2/lightmaps/{name}.vtex"))?;
+        ensure!(tex.format() == fmt, "Unexpected {name} encoding");
+        let mip = if tex.width() > 4096 && tex.mips().len() > 1 {
+            1
+        } else {
+            0
+        };
+        Ok(Lightmap {
+            w: (tex.width() >> mip) as i32,
+            h: (tex.height() >> mip) as i32,
+            data: tex.mips()[mip].clone(),
+        })
+    }
+    fn color(&self, name: &str) -> Result<Vec<u8>> {
+        let tex = self.texture(name)?;
+        let mut level = 0;
+        while level + 1 < tex.mips().len() && (tex.width().max(tex.height()) >> level) > SIDE as u32
+        {
+            level += 1
+        }
+        let (w, h) = (
+            ((tex.width() >> level) as usize).max(1),
+            ((tex.height() >> level) as usize).max(1),
+        );
+        use texture2ddecoder as bc;
+        let rgba = match tex.format() {
+            PixelFormat::Rgba8 => tex.mips()[level].clone(),
+            fmt => {
+                let decode = match fmt {
+                    PixelFormat::Bc1 => bc::decode_bc1,
+                    PixelFormat::Bc3 => bc::decode_bc3,
+                    PixelFormat::Bc7 => bc::decode_bc7,
+                    _ => anyhow::bail!("Unsupported color format {fmt:?}"),
+                };
+                let mut pixels = vec![0; w * h];
+                decode(&tex.mips()[level], w, h, &mut pixels).map_err(anyhow::Error::msg)?;
+                let mut bytes = bytemuck::cast_slice::<u32, u8>(&pixels).to_vec();
+                for p in bytes.as_chunks_mut::<4>().0 {
+                    p.swap(0, 2)
+                }
+                bytes
+            }
+        };
+        if (w, h) == (SIDE, SIDE) {
+            return Ok(rgba);
+        }
+        let mut out = vec![0; SIDE * SIDE * 4];
+        for (i, p) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let b = ((i / SIDE * h / SIDE) * w + i % SIDE * w / SIDE) * 4;
+            p.copy_from_slice(&rgba[b..b + 4]);
+        }
+        Ok(out)
+    }
+}
+pub(crate) fn array<'a>(v: &'a Value, k: &str) -> &'a [Value] {
+    v.get(k).and_then(Value::as_array).unwrap_or_default()
+}
+fn vec3(v: &Value, k: &str, default: Vec3) -> Vec3 {
+    let a = array(v, k);
+    if a.len() < 3 {
+        return default;
+    }
+    Vec3::from_array(std::array::from_fn(|i| {
+        a[i].as_f64().unwrap_or_default() as f32
+    }))
+}
+fn transform(v: Option<&Value>) -> Mat4 {
+    let Some(rows) = v.and_then(Value::as_array) else {
+        return Mat4::IDENTITY;
+    };
+    let mut m = Mat4::IDENTITY;
+    for (i, row) in rows.iter().take(3).enumerate() {
+        if let Some(r) = row.as_array()
+            && r.len() == 4
+        {
+            *m.col_mut(i) = Vec4::from_array(std::array::from_fn(|j| {
+                r[j].as_f64().unwrap_or_default() as f32
+            }));
+        }
+    }
+    m.transpose()
+}
+struct Placement {
+    matrix: Mat4,
+    tint: Vec3,
+    draw: Option<usize>,
+}
+fn placements(root: &Value) -> HashMap<String, Vec<Placement>> {
+    let mut models = HashMap::<String, Vec<Placement>>::new();
+    for obj in array(root, "m_sceneObjects")
+        .iter()
+        .chain(array(root, "m_aggregateSceneObjects"))
+    {
+        let Some(name) = obj
+            .get("m_renderableModel")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let group = models.entry(name.to_string()).or_default();
+        let fragments = array(obj, "m_aggregateMeshes");
+        if fragments.is_empty() {
+            let tint = vec3(obj, "m_vTintColor", Vec3::ONE);
+            group.push(Placement {
+                matrix: transform(obj.get("m_vTransform")),
+                tint: if tint == Vec3::ZERO { Vec3::ONE } else { tint },
+                draw: None,
+            });
+        } else {
+            let mut transforms = array(obj, "m_fragmentTransforms").iter();
+            for f in fragments {
+                let matrix = if f.get("m_bHasTransform").and_then(Value::as_bool) == Some(true) {
+                    transform(transforms.next())
+                } else {
+                    Mat4::IDENTITY
+                };
+                let draw = f
+                    .get("m_nDrawCallIndex")
+                    .and_then(Value::as_u64)
+                    .map(|d| d as usize);
+                group.push(Placement {
+                    matrix,
+                    tint: vec3(f, "m_vTintColor", Vec3::splat(255.)) / 255.,
+                    draw,
+                });
+            }
+        }
+    }
+    models
+}
+pub(crate) struct Surface {
+    pub layer: f32,
+    tint: Vec3,
+    alpha: bool,
+}
+pub(crate) fn surface(archive: &Archive, path: &str, textures: &mut Vec<String>) -> Result<Option<Surface>> {
+    if path.starts_with("materials/tools/")
+        || path.contains("blocklight")
+        || path.contains("nodraw")
+    {
+        return Ok(None);
+    }
+    let b = archive.read(path)?;
+    let v = Resource::parse(&b)?.data().context("Missing material")??;
+    let m = Material::from_vmat(path, &v)?;
+    // Atmospheric particle cards and light shafts only make sense with
+    // Source's depth-fading pass. Drawing them opaque would obscure the match.
+    if m.shader == "csgo_effects.vfx"
+        || m.shader.contains("sky")
+        || m.shader.contains("decal")
+        || m.shader.contains("overlay")
+        || m.int("F_TRANSLUCENT") != 0
+    {
+        return Ok(None);
+    }
+    let Some((_, name)) = m
+        .textures
+        .iter()
+        .find(|(k, _)| k == "g_tColor" || k == "g_tLayer1Color")
+    else {
+        return Ok(None);
+    };
+    let layer = textures.iter().position(|p| p == name).unwrap_or_else(|| {
+        textures.push(name.clone());
+        textures.len() - 1
+    });
+    let color = |k| Vec4::from_array(m.vector(k).unwrap_or([1.; 4])).truncate();
+    Ok(Some(Surface {
+        layer: layer as f32,
+        tint: color("g_vColorTint") * color("g_vLayer1Tint"),
+        alpha: m.int("F_ALPHA_TEST") != 0 || m.shader.contains("foliage"),
+    }))
+}
+
+#[derive(Default)]
+struct Geometry {
+    vertices: Vec<Vertex>,
+    // Small spatial batches share one index buffer and one texture array.
+    cells: HashMap<(i32, i32), Vec<u32>>,
+}
+fn source([y, z, x]: [f32; 3]) -> Vec3 {
+    Vec3::new(x, y, z)
+}
+impl Geometry {
+    fn add(
+        &mut self,
+        model: &Model,
+        instances: &[Placement],
+        materials: &HashMap<String, Option<Surface>>,
+        scale: f32,
+    ) {
+        for mesh in &model.meshes {
+            let mut remap = Vec::<u32>::new();
+            for p in instances {
+                let draws = if let Some(i) = p.draw {
+                    mesh.primitives.get(i..=i).unwrap_or_default()
+                } else {
+                    &mesh.primitives
+                };
+                for draw in draws {
+                    let Some(Some(s)) = materials.get(&draw.material) else {
+                        continue;
+                    };
+                    let vb = &mesh.vertices[draw.vertices];
+                    // CS2 often splits positions and material attributes into two streams.
+                    let attrs = if vb.uvs.is_empty() {
+                        mesh.vertices.get(draw.vertices + 1).unwrap_or(vb)
+                    } else {
+                        vb
+                    };
+                    let Some(uv) = attrs.uvs.first() else {
+                        continue;
+                    };
+                    if uv.len() != vb.positions.len() {
+                        continue;
+                    }
+                    let lm = attrs.uvs.last().filter(|_| attrs.uvs.len() > 1);
+                    let tint =
+                        p.tint * s.tint * Vec4::from_array(draw.tint.unwrap_or([1.; 4])).truncate();
+                    remap.resize(vb.positions.len(), u32::MAX);
+                    let mut lo = usize::MAX;
+                    let mut hi = 0;
+                    for tri in draw.indices.as_chunks::<3>().0 {
+                        let mut out = [0; 3];
+                        let mut sum = Vec3::ZERO;
+                        for (j, &idx) in tri.iter().enumerate() {
+                            let i = idx as usize;
+                            if remap[i] == u32::MAX {
+                                let pos =
+                                    p.matrix.transform_point3(source(vb.positions[i]) / 0.0254);
+                                let light = lm.map_or([0, 0], |l| {
+                                    l[i].map(|u| (u * scale * 65535.).clamp(1., 65535.) as u16)
+                                });
+                                let n = vb
+                                    .normals
+                                    .as_ref()
+                                    .or(attrs.normals.as_ref())
+                                    .and_then(|a| a.get(i))
+                                    .map_or(Vec3::Z, |&v| {
+                                        p.matrix.transform_vector3(source(v)).normalize_or_zero()
+                                    });
+                                let facing = n.dot(Vec3::new(-0.4, -0.36, 0.84)).max(0.);
+                                let shade = if lm.is_some() {
+                                    0.42 + 0.58 * facing
+                                } else {
+                                    0.65 + 0.4 * facing
+                                };
+                                let [r, g, b] = (tint * 255.).to_array().map(|x| x as u8);
+                                remap[i] = self.vertices.len() as u32;
+                                lo = lo.min(i);
+                                hi = hi.max(i);
+                                self.vertices.push(Vertex {
+                                    xyz: pos.into(),
+                                    uv: uv[i],
+                                    light,
+                                    tint: [r, g, b, (shade * 240.) as u8],
+                                    layer: if s.alpha { -1. - s.layer } else { s.layer },
+                                });
+                            }
+                            out[j] = remap[i];
+                            sum += Vec3::from(self.vertices[out[j] as usize].xyz);
+                        }
+                        let cell = (sum / (3. * 448.)).floor();
+                        self.cells
+                            .entry((cell.x as i32, cell.y as i32))
+                            .or_default()
+                            .extend(out);
+                    }
+                    if lo <= hi {
+                        remap[lo..=hi].fill(u32::MAX)
+                    }
+                }
+            }
+        }
+    }
+    fn finish(self) -> (Vec<Vertex>, Vec<u32>, Vec<Batch>) {
+        let mut batches = vec![];
+        let mut indices = Vec::with_capacity(self.cells.values().map(Vec::len).sum());
+        for cell in self.cells.into_values() {
+            let mut min = Vec3::splat(f32::MAX);
+            let mut max = -min;
+            for &i in &cell {
+                let v = Vec3::from(self.vertices[i as usize].xyz);
+                min = min.min(v);
+                max = max.max(v)
+            }
+            batches.push(Batch {
+                center: (min + max) * 0.5,
+                radius: min.distance(max) * 0.5,
+                start: indices.len() as i32,
+                count: cell.len() as i32,
+            });
+            indices.extend(cell);
+        }
+        (self.vertices, indices, batches)
+    }
+}
+impl World {
+    pub fn load(dir: &Path) -> Result<Self> {
+        let now = Instant::now();
+        let src = DirSource::new(dir);
+        let a = Archive {
+            map: Vpk::open(&src, MAP)?,
+            pak: Vpk::open(&src, "pak01_dir.vpk")?,
+            src,
+        };
+        let data = |ext: &str| -> Result<Value> {
+            let e = a
+                .map
+                .entries()
+                .find(|e| e.ext() == ext)
+                .context("Missing Dust II world")?;
+            Ok(Resource::parse(&a.map.read(&a.src, e)?)?
+                .data()
+                .context("Missing world data")??)
+        };
+        let world = data("vwrld_c")?;
+        let scale = world
+            .get("m_worldLightingInfo")
+            .and_then(|v| array(v, "m_vLightmapUvScale").first())
+            .and_then(Value::as_f64)
+            .unwrap_or(1.) as f32;
+        let placements = placements(&data("vwnod_c")?);
+        let mut geometry = Geometry::default();
+        let mut materials = HashMap::new();
+        let mut textures = vec![];
+        for (name, instances) in placements {
+            let bytes = a.read(&name).with_context(|| name.clone())?;
+            let model = Model::read(&Resource::parse(&bytes)?)?;
+            for mesh in &model.meshes {
+                for draw in &mesh.primitives {
+                    let path = &draw.material;
+                    if !materials.contains_key(path) {
+                        let mat = surface(&a, path, &mut textures).unwrap_or_else(|e| {
+                            eprintln!("{path}: {e}");
+                            None
+                        });
+                        materials.insert(path.clone(), mat);
+                    }
+                }
+            }
+            geometry.add(&model, &instances, &materials, scale);
+        }
+        let (vertices, indices, batches) = geometry.finish();
+        ensure!(!indices.is_empty(), "No textured Dust II geometry decoded");
+        let indirect = a.light("irradiance", PixelFormat::Bc6h)?;
+        let sun = a.light("direct_light_shadows", PixelFormat::Bc7)?;
+        let models=crate::models::Assets::load(&a,&mut textures)?;
+        let colors = textures
+            .par_iter()
+            .map(|n| a.color(n).with_context(|| n.clone()))
+            .collect::<Result<Vec<_>>>()?;
+        eprintln!(
+            "{} vertices, {} triangles, {} batches, {} textures, {} lightmapped vertices in {:.2?}",
+            vertices.len(),
+            indices.len() / 3,
+            batches.len(),
+            colors.len(),
+            vertices.iter().filter(|v| v.light[0] != 0).count(),
+            now.elapsed()
+        );
+        Ok(Self {
+            models,
+            vertices,
+            indices,
+            batches,
+            colors,
+            indirect,
+            sun,
+        })
+    }
+}

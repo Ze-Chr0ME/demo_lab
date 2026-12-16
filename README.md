@@ -33,6 +33,10 @@ heatmaps and a 2D replay. It also spots your best moments (multi-kills, clutches
 and records them as clips through [HLAE](https://www.advancedfx.org/) while you keep using your PC.
 Analysis runs on your PC, with no subscription. Sharing clips, lineup pictures or short codes uses online hosting.
 
+**[Dust II 3D replay](replay/README.md)** is a standalone Rust viewer. Run `Start 3D Replay.bat`
+or drop a Dust II demo onto it. It reads textures and baked lighting from the local CS2 installation
+and plays the match without starting CS2 or Electron.
+
 **[V1.06](https://github.com/Ze-Chr0ME/demo_lab/releases/tag/v1.0.6)** adds an **Investments** page that tracks what your skins cost and what they are worth now,
 with imports from the Steam Market, the CS2 store and CS.Money. It also adds **Flick**, **Fast reaction** and **Lucky** highlight tags,
 grouped top menus with player search, and a smaller installer.

@@ -161,21 +161,21 @@ const CMP_ICONS = {
 const CMP_GROUP_ICONS = { Overall: CMP_ICONS.chart, Duels: CMP_ICONS.crosshair, Utility: CMP_ICONS.burst, Deaths: CMP_ICONS.skull, Aim: CMP_ICONS.target };
 
 const CMP_STATS = [
-  { g: 'Overall', icon: CMP_ICONS.chart, label: 'Rating ≈ HLTV 2.0', d: 2, t: t => t.rating, r: r => r[2] },
+  { g: 'Overall', icon: CMP_ICONS.chart, k: 'rating', label: 'Rating ≈ HLTV 2.0', d: 2, t: t => t.rating, r: r => r[2] },
   { g: 'Overall', icon: CMP_ICONS.trophy, label: 'Win rate', u: '%', d: 0, t: t => per(100 * t.won, t.played), r: null },
-  { g: 'Overall', icon: CMP_ICONS.crosshair, label: 'K/D', d: 2, t: t => t.kd, r: r => (r[4] ? r[3] / r[4] : r[3]) },
-  { g: 'Overall', icon: CMP_ICONS.burst, label: 'ADR', d: 1, t: t => t.adr, r: r => r[6] / r[1] },
-  { g: 'Overall', icon: CMP_ICONS.shield, label: 'KAST', u: '%', d: 1, t: t => per(100 * t.kastRounds, t.rounds), r: r => 100 * r[7] / r[1] },
-  { g: 'Overall', icon: CMP_ICONS.target, label: 'Headshot %', u: '%', d: 1, t: t => per(100 * t.hs, t.kills), r: r => (r[3] ? 100 * r[8] / r[3] : null) },
-  { g: 'Duels', icon: CMP_ICONS.crosshair, label: 'Kills / round', d: 2, t: t => per(t.kills, t.rounds), r: r => r[3] / r[1] },
-  { g: 'Duels', icon: CMP_ICONS.skull, label: 'Deaths / round', d: 2, low: true, t: t => per(t.deaths, t.rounds), r: r => r[4] / r[1] },
-  { g: 'Duels', icon: CMP_ICONS.trophy, label: 'Opening duels won', u: '%', d: 0, t: t => per(100 * t.fk, t.fk + t.fd), r: r => (r[9] + r[10] ? 100 * r[9] / (r[9] + r[10]) : null) },
+  { g: 'Overall', icon: CMP_ICONS.crosshair, k: 'kd', label: 'K/D', d: 2, t: t => t.kd, r: r => (r[4] ? r[3] / r[4] : r[3]) },
+  { g: 'Overall', icon: CMP_ICONS.burst, k: 'adr', label: 'ADR', d: 1, t: t => t.adr, r: r => r[6] / r[1] },
+  { g: 'Overall', icon: CMP_ICONS.shield, k: 'kast', label: 'KAST', u: '%', d: 1, t: t => per(100 * t.kastRounds, t.rounds), r: r => 100 * r[7] / r[1] },
+  { g: 'Overall', icon: CMP_ICONS.target, k: 'hs', label: 'Headshot %', u: '%', d: 1, t: t => per(100 * t.hs, t.kills), r: r => (r[3] ? 100 * r[8] / r[3] : null) },
+  { g: 'Duels', icon: CMP_ICONS.crosshair, k: 'kpr', label: 'Kills / round', d: 2, t: t => per(t.kills, t.rounds), r: r => r[3] / r[1] },
+  { g: 'Duels', icon: CMP_ICONS.skull, k: 'dpr', label: 'Deaths / round', d: 2, low: true, t: t => per(t.deaths, t.rounds), r: r => r[4] / r[1] },
+  { g: 'Duels', icon: CMP_ICONS.trophy, k: 'openWin', label: 'Opening duels won', u: '%', d: 0, t: t => per(100 * t.fk, t.fk + t.fd), r: r => (r[9] + r[10] ? 100 * r[9] / (r[9] + r[10]) : null) },
   { g: 'Duels', icon: CMP_ICONS.crosshair, label: 'Opening duels taken', u: '%', d: 0, neutral: true, tip: 'Rounds where they were in the first duel: a role, not better or worse.', t: t => per(100 * (t.fk + t.fd), t.rounds), r: r => 100 * (r[9] + r[10]) / r[1] },
-  { g: 'Duels', icon: CMP_ICONS.swap, label: 'Trade kills / round', d: 2, t: t => per(t.trades, t.rounds), r: r => r[11] / r[1] },
+  { g: 'Duels', icon: CMP_ICONS.swap, k: 'tradeKpr', label: 'Trade kills / round', d: 2, t: t => per(t.trades, t.rounds), r: r => r[11] / r[1] },
   { g: 'Duels', icon: CMP_ICONS.burst, label: 'Multi-kill rounds', u: '%', d: 1, t: t => per(100 * sumMulti(t.multi), t.rounds), r: r => 100 * r[14] / r[1] },
   { g: 'Duels', icon: CMP_ICONS.shield, label: 'Clutches won', u: '%', d: 0, t: t => per(100 * t.clutchWon, t.clutchPlayed), r: r => (r[16] ? 100 * r[15] / r[16] : null) },
-  { g: 'Utility', icon: CMP_ICONS.burst, label: 'Utility damage / round', d: 1, t: t => per(t.utility, t.rounds), r: r => r[12] / r[1] },
-  { g: 'Utility', icon: CMP_ICONS.burst, label: 'Enemies flashed / round', d: 2, t: t => per(t.flashed, t.rounds), r: r => r[13] / r[1] },
+  { g: 'Utility', icon: CMP_ICONS.burst, k: 'utilDmg', label: 'Utility damage / round', d: 1, t: t => per(t.utility, t.rounds), r: r => r[12] / r[1] },
+  { g: 'Utility', icon: CMP_ICONS.burst, k: 'flashed', label: 'Enemies flashed / round', d: 2, t: t => per(t.flashed, t.rounds), r: r => r[13] / r[1] },
   ...['alone', 'untraded', 'nades', 'dry', 'lowhp', 'caught'].map(k => ({
     g: 'Deaths', icon: CMP_ICONS.skull, label: DEATH_TAGS[k].label, u: '%', d: 0, low: true, tip: `${DEATH_TAGS[k].tip}\nShare of their deaths.`,
     t: (t, dt) => { const s = deathShare(dt, k); return s == null ? null : 100 * s; },
@@ -269,12 +269,15 @@ function cmpMenu({ value, items, onpick, trigger, search = false, right = false,
     const pick = item => { close(true); onpick(item.value); };
     const draw = () => {
       const query = (input?.value || '').trim().toLocaleLowerCase();
-      visible = items.filter(p => p.label.toLocaleLowerCase().includes(query));
+      visible = items.filter(p => `${p.group || ''} ${p.label} ${p.search || ''}`.toLocaleLowerCase().includes(query));
       rows = visible.map((p, i) => h('button', { type: 'button', class: `cmp-menu-row ${p.value === value ? 'selected' : ''}`,
         id: `${id}-${i}`, role: 'option', 'aria-selected': String(p.value === value), tabindex: '-1',
         onpointermove: () => { if (active !== i) highlight(i); }, onpointerdown: e => e.preventDefault(), onclick: () => pick(p) },
         ...(p.content ? p.content() : [p.icon ? p.icon() : null, h('span', { class: 'cmp-menu-name' }, p.label), h('span', { class: 'cmp-menu-check' }, p.value === value ? icon(ICONS.check, 'aria-hidden="true"') : null)])));
-      list.replaceChildren(...rows, !rows.length ? h('div', { class: 'cmp-menu-empty' }, `No ${noun} found`) : '');
+      // Grouped menus (the Compare benchmarks): a heading before each group's first row.
+      const nodes = [];
+      visible.forEach((p, i) => { if (p.group && p.group !== visible[i - 1]?.group) nodes.push(h('div', { class: 'cmp-menu-group', role: 'presentation' }, p.group)); nodes.push(rows[i]); });
+      list.replaceChildren(...nodes, !rows.length ? h('div', { class: 'cmp-menu-empty' }, `No ${noun} found`) : '');
       highlight(Math.max(0, visible.findIndex(p => p.value === value)));
       position();
     };
@@ -335,7 +338,7 @@ function cmpMenu({ value, items, onpick, trigger, search = false, right = false,
 }
 
 // Shared searchable player picker; one index request serves every page.
-function playerMenu({ value = state.who, onpick = selectPlayer, right = false, trigger, lobby = false, you = true } = {}) {
+function playerMenu({ value = state.who, onpick = selectPlayer, right = false, trigger, lobby = false, you = true, bench = false } = {}) {
   const c = state.cmp, me = state.env?.mySteamId;
   if ((!c.players || c.playersStale) && !c.playersLoading) {
     c.playersStale = false;
@@ -351,15 +354,109 @@ function playerMenu({ value = state.who, onpick = selectPlayer, right = false, t
     const count = (n, teamed) => h('span', { class: `cmp-menu-count ${teamed ? 'teamed' : 'against'} ${n ? '' : 'zero'}`,
       title: teamed ? `${n} matches on your team` : `${n} matches against you` },
       icon(teamed ? CMP_ICONS.teamed : CMP_ICONS.crosshair, 'aria-hidden="true"'), h('span', {}, n));
-    return [...extra, ...list.map(p => ({ value: p.steamid, label: p.name || p.steamid,
+    return [...extra, ...list.map(p => ({ value: p.steamid, label: p.name || p.steamid, group: players,
       content: () => [avatar(p.name, p.steamid, 'sm'), h('span', { class: 'cmp-menu-name' }, p.name || p.steamid), count(p.with || 0, true), count(p.against || 0, false)] }))];
   };
-  const extra = [...(lobby ? [{ value: 'lobby', label: 'Your lobbies (the median player)',
-    content: () => [h('span', { class: 'cmp-menu-lobby' }, icon(CMP_ICONS.chart, 'aria-hidden="true"')), h('span', { class: 'cmp-menu-name' }, 'Your lobbies (the median player)')] }] : []), ...(you ? [self] : [])];
+  const players = bench ? 'Players in your demos' : undefined;
+  const extra = [...(lobby ? [{ value: 'lobby', label: 'Your lobbies (the median player)', group: bench ? 'Your lobbies' : undefined,
+    content: () => [h('span', { class: 'cmp-menu-lobby' }, icon(CMP_ICONS.chart, 'aria-hidden="true"')), h('span', { class: 'cmp-menu-name' }, 'Your lobbies (the median player)')] }] : []),
+  ...(bench ? benchItems() : []), ...(you ? [{ ...self, group: players }] : [])];
   value = value || me;
-  return cmpMenu({ value, items: opts(value, extra), search: true, right, onpick,
-    trigger: trigger || (value === 'lobby' ? 'Your lobbies' : value === me ? myName : known.find(p => p.steamid === value)?.name || (value === state.who ? state.other?.name : null) || value) });
+  return cmpMenu({ value, items: opts(value, extra), search: true, right, onpick, noun: bench ? 'players, ranks or pros' : 'players',
+    trigger: trigger || (value === 'lobby' ? 'Your lobbies' : isBench(value) ? benchOf(value)?.name || 'Benchmark' : value === me ? myName : known.find(p => p.steamid === value)?.name || (value === state.who ? state.other?.name : null) || value) });
 }
+
+// ---------- Benchmarks: Premier brackets, FACEIT levels and pros (Compare's right-hand side) ----------
+// Premier brackets are measured from the players of that rating in your own demos when there are enough of them
+// (BENCH_MIN player-matches); otherwise, and for FACEIT levels, the reference estimates of src/data/benchmarks.json
+// are used and marked "est.". Pros come from the HLTV stats saved by "Update from HLTV".
+const BENCH_MIN = 40;
+const isBench = v => typeof v === 'string' && v.startsWith('bench:');
+function benchData() {
+  const c = state.cmp;
+  if (!c.benchAsked) {
+    c.benchAsked = true;
+    api.bench().then(v => { c.bench = v; }).catch(() => { c.bench = { ref: null, hltv: null }; }).finally(() => { if (state.view === 'compare') renderCompare(); });
+  }
+  return c.bench;
+}
+const HLTV_ICON = '<path d="M5 4h14l-1.5 9.5a5.5 5.5 0 0 1-11 0z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M9 21h6M12 18v3M8.5 8.5h7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>';
+const premierPlate = (label, color) => h('span', { class: 'prem-badge sm', style: { '--pc': color } }, h('i', { class: 'prem-stripes', 'aria-hidden': 'true' }), h('b', {}, label));
+const mean = arr => (arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : null);
+// -> { name, kind, stats (reference values by CMP_STATS key), filter (lobby rows of that rank), badge(), note } or null.
+function benchOf(value) {
+  const b = state.cmp.bench, ref = b?.ref, hl = b?.hltv;
+  const [, kind, id, sub] = value.split(':');
+  if (kind === 'premier') {
+    const br = ref?.premier.find(x => x.id === id);
+    if (!br) return null;
+    const short = br.max > 90000 ? `${br.min / 1000}K+` : `${br.min / 1000}–${(br.max + 1) / 1000}K`;
+    return br && { kind, name: `Premier ${br.label}`, stats: br.stats, color: br.color, filter: r => r[20] === 11 && r[21] >= br.min && r[21] <= br.max, badge: () => premierPlate(short, br.color) };
+  }
+  if (kind === 'faceit') {
+    const lv = ref?.faceit.find(x => x.id === id);
+    return lv && { kind, name: `FACEIT ${lv.label}`, stats: lv.stats, note: `Elo ${lv.elo}`, badge: () => faceitBadge(+lv.id) };
+  }
+  if (kind === 'pro') {
+    const players = hl?.players || [];
+    const stats = {};
+    if (players.length) for (const k of ['rating', 'kd', 'adr', 'kast', 'hs', 'kpr', 'dpr', 'utilDmg', 'openWin']) { const v = mean(players.map(p => p.stats[k]).filter(x => x != null)); if (v != null) stats[k] = v; }
+    return { kind, name: players.length ? `Average pro (${players.length} players)` : ref?.pro.label || 'Average pro', stats: players.length ? stats : ref?.pro.stats || {}, hltv: true, estimate: !players.length,
+      badge: () => h('span', { class: 'bench-ico hltv' }, icon(HLTV_ICON, 'aria-hidden="true"')) };
+  }
+  if (kind === 'hltv' && id === 'p') {
+    const p = hl?.players.find(x => String(x.id) === sub);
+    return p && { kind, name: p.name, team: p.team, stats: p.stats, hltv: true, note: p.team, badge: () => h('span', { class: 'bench-ico hltv' }, icon(HLTV_ICON, 'aria-hidden="true"')) };
+  }
+  if (kind === 'hltv' && id === 't') {
+    const t = hl?.teams.find(x => String(x.id) === sub);
+    if (!t) return null;
+    const mine = (hl.players || []).filter(p => p.team && p.team.toLowerCase() === t.name.toLowerCase());
+    const stats = { ...t.stats };
+    for (const k of ['adr', 'kast', 'hs', 'kpr', 'dpr', 'utilDmg']) { const v = mean(mine.map(p => p.stats[k]).filter(x => x != null)); if (v != null) stats[k] = v; }
+    return { kind, name: t.name, stats, hltv: true, note: mine.length ? `team average of ${mine.length} players` : 'team', badge: () => h('span', { class: 'bench-ico hltv team' }, icon(CMP_ICONS.team, 'aria-hidden="true"')) };
+  }
+  return null;
+}
+function benchItems() {
+  const b = benchData();
+  if (!b) return [{ value: 'bench:loading', label: 'Loading benchmarks…', group: 'Benchmarks', content: () => [spinner(12), h('span', { class: 'cmp-menu-name' }, 'Loading benchmarks…')] }];
+  const items = [];
+  const row = (value, label, group, lead, note, search) => items.push({ value, label, group, search,
+    content: () => [h('span', { class: 'cmp-menu-bench' }, lead()), h('span', { class: 'cmp-menu-name' }, label), note ? h('span', { class: 'cmp-menu-note' }, note) : null] });
+  const rows = (state.cmp.lobby?.matches || []).flatMap(m => m.rows.filter(r => r[1] >= 10 && r[20] === 11));
+  for (const br of b.ref?.premier || []) {
+    const n = rows.filter(r => r[21] >= br.min && r[21] <= br.max).length;
+    row(`bench:premier:${br.id}`, `Premier ${br.label}`, 'Premier rating', () => premierPlate(br.label, br.color), n >= BENCH_MIN ? `${fmtNum(n)} in your demos` : 'estimate', 'cs rating');
+  }
+  for (const lv of b.ref?.faceit || []) row(`bench:faceit:${lv.id}`, `FACEIT ${lv.label}`, 'FACEIT', () => faceitBadge(+lv.id), `Elo ${lv.elo}`);
+  const hl = b.hltv;
+  row('bench:pro', 'Average pro', 'HLTV pros', () => h('span', { class: 'bench-ico hltv' }, icon(HLTV_ICON, 'aria-hidden="true"')), hl ? `${hl.players.length} players` : 'estimate', 'hltv');
+  if (hl) {
+    for (const t of hl.teams) row(`bench:hltv:t:${t.id}`, t.name, 'HLTV teams', () => h('span', { class: 'bench-ico hltv team' }, icon(CMP_ICONS.team, 'aria-hidden="true"')), t.stats.rating != null ? `${t.stats.rating.toFixed(2)}` : null, 'hltv team');
+    for (const p of hl.players) row(`bench:hltv:p:${p.id}`, p.name, 'HLTV players', () => h('span', { class: 'bench-ico hltv' }, icon(HLTV_ICON, 'aria-hidden="true"')), [p.team, p.stats.rating != null ? p.stats.rating.toFixed(2) : null].filter(Boolean).join(' · '), `hltv pro ${p.team || ''}`);
+  }
+  items.push({ value: 'bench:hltv:update', label: hl ? `Update from HLTV (saved ${fmtDate(hl.t)})` : 'Load pro players and teams from HLTV…', group: 'HLTV pros', search: 'hltv',
+    content: () => [h('span', { class: 'cmp-menu-bench' }, icon(CMP_ICONS.clock, 'aria-hidden="true"')), h('span', { class: 'cmp-menu-name' }, hl ? 'Update from HLTV' : 'Load players and teams from HLTV…'), hl ? h('span', { class: 'cmp-menu-note' }, `saved ${new Date(hl.t).toLocaleDateString(UI_LOCALE, { day: 'numeric', month: 'short' })}`) : null] });
+  return items;
+}
+let hltvBusy = null;
+function hltvUpdate() {
+  if (hltvBusy) return;
+  toast('Opening HLTV: if a check shows up, tick it. Stats are read page by page (a few minutes).');
+  hltvBusy = { done: 0, total: 0 };
+  const off = api.onHltvProgress?.(p => { hltvBusy = p; if (state.view === 'compare') renderCompare(); });
+  renderCompare();
+  api.hltvRefresh().then(data => {
+    state.cmp.bench = { ...(state.cmp.bench || {}), hltv: data };
+    toast(`HLTV stats saved: ${data.players.length} players, ${data.teams.length} teams`, 'ok');
+  }, e => toast(`HLTV: ${e.message}`, 'err')).finally(() => { hltvBusy = null; if (typeof off === 'function') off(); if (state.view === 'compare') renderCompare(); });
+}
+const sumUtil = rows => {
+  let u = null, rounds = 0;
+  for (const r of rows) { if (!r[19]) continue; u ||= r[19].map(() => 0); r[19].forEach((v, i) => { u[i] += v; }); rounds += r[1]; }
+  return [u, rounds];
+};
 
 function renderCompare() {
   cmpCloseMenu?.();
@@ -370,17 +467,21 @@ function renderCompare() {
   const page = (...body) => view.replaceChildren(h('div', { class: 'page cmp-page' }, ...body));
   if (!me && !c.a) return page(h('div', { class: 'empty' }, h('h2', {}, 'Which player are you?'), h('div', {}, 'Set your SteamID in Settings first.')));
   const A = cmpProfileOf(aId);
-  const B = c.b === 'lobby' ? null : cmpProfileOf(c.b);
+  const benchMode = isBench(c.b);
+  if (benchMode) benchData();
+  const bench = benchMode && c.bench ? benchOf(c.b) : null;
+  if (benchMode && c.bench && !bench) c.b = 'lobby'; // a pro no longer in the saved HLTV stats
+  const B = c.b === 'lobby' || isBench(c.b) ? null : cmpProfileOf(c.b);
   const lobby = cmpLobby();
 
   // ---- pickers
   const pickA = playerMenu({ value: aId, trigger: A?.name,
     onpick: v => { c.a = v === me ? null : v; renderCompare(); } });
-  const pickB = playerMenu({ value: c.b, lobby: true, you: aId !== me, right: true, trigger: B?.name,
-    onpick: v => { c.b = v; renderCompare(); } });
-  const swap = c.b !== 'lobby' ? h('button', { class: 'icon-btn cmp-swap', title: 'Swap sides', 'aria-label': 'Swap sides', onclick: () => { const a = aId; c.a = c.b === me ? null : c.b; c.b = a; renderCompare(); } }, icon(CMP_ICONS.swap, 'aria-hidden="true"')) : null;
+  const pickB = playerMenu({ value: c.b, lobby: true, bench: true, you: aId !== me, right: true, trigger: B?.name || bench?.name,
+    onpick: v => { if (v === 'bench:hltv:update') hltvUpdate(); else if (v !== 'bench:loading') { c.b = v; renderCompare(); } } });
+  const swap = c.b !== 'lobby' && !isBench(c.b) ? h('button', { class: 'icon-btn cmp-swap', title: 'Swap sides', 'aria-label': 'Swap sides', onclick: () => { const a = aId; c.a = c.b === me ? null : c.b; c.b = a; renderCompare(); } }, icon(CMP_ICONS.swap, 'aria-hidden="true"')) : null;
 
-  if (!A || (c.b !== 'lobby' && !B)) return page(h('div', { class: 'cmp-filters loading' }, pickA, pickB), h('div', { class: 'empty' }, spinner(28), h('h2', {}, 'Loading stats…')));
+  if (!A || (c.b !== 'lobby' && !isBench(c.b) && !B) || (isBench(c.b) && !c.bench)) return page(h('div', { class: 'cmp-filters loading' }, pickA, pickB), h('div', { class: 'empty' }, spinner(28), h('h2', {}, 'Loading stats…')));
 
   // ---- filters (modes and maps of both players)
   const pool = [...A.matches, ...(B?.matches || [])];
@@ -405,13 +506,26 @@ function renderCompare() {
     for (const r of m.rows) if (r[1] >= 10) lobbyRows.push(r);
   }
   const dist = new Map(CMP_STATS.map(s => [s, s.r ? lobbyRows.map(s.r).filter(v => v != null && Number.isFinite(v)).sort((x, y) => x - y) : []]));
+  // A Premier bracket measured in your demos when enough of its players are in them.
+  const benchRows = bench?.filter ? lobbyRows.filter(bench.filter) : null;
+  const measured = !!benchRows && benchRows.length >= BENCH_MIN;
+  const estB = new Set();
+  const benchValue = s => {
+    if (measured && s.r) {
+      const vals = benchRows.map(s.r).filter(v => v != null && Number.isFinite(v)).sort((x, y) => x - y);
+      if (vals.length >= BENCH_MIN / 2) return median(vals);
+    }
+    const v = s.k ? bench.stats?.[s.k] : null;
+    if (v != null && (!bench.hltv || bench.estimate)) estB.add(s);
+    return v ?? null;
+  };
 
   const ta = aggregate(la), tb = B ? aggregate(lb) : null;
   const da = deathTotals(la), db = B ? deathTotals(lb) : null;
+  function median(arr) { return arr.length ? arr[Math.floor((arr.length - 1) / 2)] : null; }
   const aa = aimValues(la.filter(m => m.aim).map(m => m.aim)), ab = B ? aimValues(lb.filter(m => m.aim).map(m => m.aim)) : null;
-  const median = arr => (arr.length ? arr[Math.floor((arr.length - 1) / 2)] : null);
 
-  const nameA = A.name || 'You', nameB = B ? B.name || 'Player' : 'Your lobbies';
+  const nameA = A.name || 'You', nameB = B ? B.name || 'Player' : bench ? bench.name : 'Your lobbies';
   let winsA = 0, winsB = 0, counted = 0;
   const tallies = new Map();
   const glyph = paths => icon(paths, 'aria-hidden="true"');
@@ -433,7 +547,8 @@ function renderCompare() {
         `TOP ${100 - n}%`);
     };
     const value = (side, v, r) => h('div', { class: `cmp-v ${side} ${win === side ? 'win' : ''}` },
-      h('b', {}, win === side ? glyph(ICONS.check) : null, fmt(v)),
+      h('b', {}, win === side ? glyph(ICONS.check) : null, fmt(v),
+        side === 'b' && v != null && estB.has(s) ? h('span', { class: 'cmp-est', title: 'Reference estimate: not enough players of this rank in your demos (src/data/benchmarks.json)' }, 'est.') : null),
       h('div', { class: 'cmp-sub' },
         win === side ? h('span', { class: 'cmp-delta', title: `${fmt(Math.abs(va - vb))} better than the other side${s.low ? ' (lower is better)' : ''}` }, `${Math.abs(va - vb).toFixed(s.d)}${s.u === '%' ? ' pp' : s.u || ''} ${s.low ? 'lower' : 'higher'}`) : null,
         tier(r)));
@@ -444,7 +559,7 @@ function renderCompare() {
       value('a', va, ra), track('a', wa, ra),
       h('div', { class: 'cmp-label' }, h('span', { class: 'cmp-stat-icon' }, glyph(s.icon || CMP_GROUP_ICONS[s.g])), h('span', {}, s.label),
         s.low ? h('span', { class: 'cmp-lower', title: 'Lower is better', 'aria-label': 'Lower is better' }, glyph(CMP_ICONS.down)) : null),
-      track('b', wb, rb), value('b', vb, B ? rb : null)); // the lobby median is the 50th percentile by definition
+      track('b', wb, rb), value('b', vb, B || bench ? rb : null)); // the lobby median is the 50th percentile by definition
   };
 
   const groups = new Map();
@@ -452,31 +567,52 @@ function renderCompare() {
   for (const s of CMP_STATS) {
     const sorted = dist.get(s);
     const va = s.t(ta, da);
-    const vb = B ? s.t(tb, db) : median(sorted);
+    const vb = B ? s.t(tb, db) : bench ? benchValue(s) : median(sorted);
     const ra = sorted.length >= 20 && !s.neutral ? rankIn(sorted, va, s.low) : null;
-    const rb = sorted.length >= 20 && !s.neutral ? (B ? rankIn(sorted, vb, s.low) : 0.5) : null;
+    const rb = sorted.length >= 20 && !s.neutral ? (B || bench ? rankIn(sorted, vb, s.low) : 0.5) : null;
     if (va == null && vb == null) continue;
     add(s.g, line(s, va, vb, ra, rb, s.r ? `${s.tip ? s.tip + '\n' : ''}Bars: how many of the ${sorted.length} player-matches in your demos each value beats.` : s.tip));
   }
+  // Utility ratings (profile.js): 50 is the middle of your lobbies by definition.
+  const urA = utilityRatings(ta.util, ta.utilRounds, lobby);
+  const urB = B ? utilityRatings(tb.util, tb.utilRounds, lobby) : measured ? utilityRatings(...sumUtil(benchRows), lobby) : bench ? null
+    : { overall: 50, kinds: UTIL_KINDS.map(kind => ({ kind, rating: 50 })) };
+  if (urA || urB) {
+    const rows = [['Utility rating', u => u?.overall], ...UTIL_KINDS.map(kind => [`${kind.label} rating`, u => u?.kinds.find(x => x.kind === kind)?.rating])];
+    for (const [label, get] of rows) {
+      const va = get(urA) ?? null, vb = get(urB) ?? null;
+      if (va == null && vb == null) continue;
+      add('Utility', line({ g: 'Utility', icon: CMP_ICONS.burst, label, d: 0 }, va, vb, va == null ? null : va / 100, vb == null ? null : vb / 100,
+        'Utility rating: where the grenade numbers land among every player-match in your demos (50 = the middle).'));
+    }
+  }
   for (const s of AIM_STATS) {
-    const [va, na] = aa[s.k], [vb, nb] = ab ? ab[s.k] : [s.low ? (s.good + s.bad) / 2 : (s.good + s.bad) / 2, s.min];
+    const [va, na] = aa[s.k], [vb, nb] = ab ? ab[s.k] : bench ? [null, 0] : [s.low ? (s.good + s.bad) / 2 : (s.good + s.bad) / 2, s.min];
     const okA = va != null && na >= s.min, okB = vb != null && nb >= s.min;
     if (!okA && !okB) continue;
     const def = { g: 'Aim', icon: CMP_ICONS.target, label: s.label, d: /timeToDamage/.test(s.k) ? 0 : /crosshair/.test(s.k) ? 1 : 0, u: /timeToDamage/.test(s.k) ? ' ms' : /crosshair/.test(s.k) ? '°' : '%', low: !!s.low };
     const scale = v => (v == null ? null : def.u === '%' ? v * 100 : v);
-    add('Aim', line(def, okA ? scale(va) : null, okB ? scale(vb) : null, okA ? aimRank(s, va) : null, okB ? (B ? aimRank(s, vb) : 0.5) : null,
+    add('Aim', line(def, okA ? scale(va) : null, okB ? scale(vb) : null, okA ? aimRank(s, va) : null, okB ? (B || bench ? aimRank(s, vb) : 0.5) : null,
       `${s.tip}\nBars: rough rank among your lobbies, from their quartiles (measured matches only).`));
   }
 
+  const benchMeta = () => {
+    if (bench.hltv && !bench.estimate) return [h('span', {}, glyph(HLTV_ICON), `HLTV · ${c.bench.hltv ? `${c.bench.hltv.from} to ${c.bench.hltv.to}` : ''}`), bench.note ? h('span', {}, bench.note) : null];
+    if (measured) return [h('span', {}, glyph(CMP_ICONS.matches), `median of ${fmtNum(benchRows.length)} player-matches at this rating in your demos`)];
+    return [h('span', { title: 'Not enough players of this rank in your demos: the stats K/D to utility use reference estimates' }, glyph(CMP_ICONS.chart),
+      benchRows ? `reference estimate (${benchRows.length} player-match${benchRows.length === 1 ? '' : 'es'} at this rating in your demos)` : 'reference estimate'), bench.note ? h('span', {}, bench.note) : null];
+  };
   const who = (p, list, id, lead, pick) => h('div', { class: `cmp-who ${lead ? 'leading' : ''}` },
-    h('span', { class: 'cmp-avatar' }, p ? avatar(p.name, id, 'large') : h('span', { class: 'avatar large lobby-avatar' }, glyph(CMP_ICONS.chart)),
+    h('span', { class: 'cmp-avatar' }, p ? avatar(p.name, id, 'large') : bench && id === c.b ? h('span', { class: `avatar large bench-avatar bench-${bench.kind}`, style: { '--bc': bench.color || null } }, bench.badge()) : h('span', { class: 'avatar large lobby-avatar' }, glyph(CMP_ICONS.chart)),
       lead ? h('span', { class: 'cmp-crown', title: 'Ahead in more stats' }, glyph(CMP_ICONS.trophy)) : null),
     h('div', { class: 'cmp-identity' }, pick,
       h('div', { class: 'cmp-meta' }, p ? [
         h('span', {}, glyph(CMP_ICONS.matches), `${list.length} match${list.length === 1 ? '' : 'es'}`),
         h('span', {}, glyph(CMP_ICONS.clock), `${fmtNum(aggregate(list).rounds)} rounds`),
-      ] : h('span', {}, glyph(CMP_ICONS.matches), `median of ${fmtNum(lobbyRows.length)} player-matches`)),
-      p && id !== me ? h('button', { class: 'link-btn', onclick: () => openPlayer(id) }, 'Their overview \u2192') : null));
+      ] : bench && id === c.b ? benchMeta() : h('span', {}, glyph(CMP_ICONS.matches), `median of ${fmtNum(lobbyRows.length)} player-matches`)),
+      p && id !== me ? h('button', { class: 'link-btn', onclick: () => openPlayer(id) }, 'Their overview \u2192') : null,
+      bench?.hltv && id === c.b ? h('button', { class: 'link-btn', disabled: !!hltvBusy, onclick: hltvUpdate },
+        hltvBusy ? `Reading HLTV… ${hltvBusy.total ? `${hltvBusy.done}/${hltvBusy.total}` : ''}` : c.bench?.hltv ? 'Update from HLTV' : 'Load real pro stats from HLTV') : null));
 
   const empty = !la.length || (B && !lb.length);
   page(

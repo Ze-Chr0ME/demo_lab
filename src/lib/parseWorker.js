@@ -6,6 +6,7 @@ const { extractTrack, packTrack, flightsHelper } = require('./track');
 const { extractIntegrity, tickHelper } = require('./integrity');
 const { loadGeometry } = require('./geometry');
 const { analyzeSession } = require('./drillStats');
+const { extractMeta } = require('./playerMeta');
 
 // mode 'track': sample player positions for the 2D replay (needs the demo's core data).
 // mode 'integrity': aim and visibility facts for the Integrity and Aim tabs (needs the core data too).
@@ -13,6 +14,7 @@ const { analyzeSession } = require('./drillStats');
 // mode 'moves': the killers' crosshair before each kill (killMoves.js, for demos read before that existed).
 // mode 'ticks': helper of 'integrity', reads part of the ticks into shared memory (see integrity.js).
 // mode 'flights': helper of 'track', reads the grenade flights (see track.js).
+// mode 'meta': ranks and crosshair codes of the players (playerMeta.js, for demos read before that existed).
 // mode 'drill': what happened in a training session's demo (drillStats.js).
 // default: everything the app reads from every demo (core, events, rounds, moves).
 if (workerData.mode === 'ticks') {
@@ -48,6 +50,12 @@ if (workerData.mode === 'ticks') {
   } catch (err) {
     parentPort.postMessage({ ok: false, error: String(err && err.message || err) });
   }
+} else if (workerData.mode === 'meta') {
+  try {
+    parentPort.postMessage({ ok: true, data: extractMeta(workerData.file, workerData.core) });
+  } catch (err) {
+    parentPort.postMessage({ ok: false, error: String(err && err.message || err) });
+  }
 } else if (workerData.mode === 'rounds') {
   try {
     parentPort.postMessage({ ok: true, data: extractRounds(workerData.file, workerData.core) });
@@ -60,6 +68,7 @@ if (workerData.mode === 'ticks') {
     // The round facts are extras: a demo whose money or callouts can't be read still gets its stats.
     try { data.rounds = extractRounds(workerData.file, data.core); } catch {}
     try { data.moves = extractKillMoves(workerData.file, data.core, data.events.shots); } catch {}
+    try { data.meta = extractMeta(workerData.file, data.core); } catch {}
     parentPort.postMessage({ ok: true, data });
   } catch (err) {
     // The header usually still reads fine and tells us which map/mode broke the parser.

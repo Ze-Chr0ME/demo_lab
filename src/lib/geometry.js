@@ -184,13 +184,15 @@ function unzip(buf) {
 // Makes sure <dir> holds the map meshes: downloads the latest awpy-data release's geometry.zip
 // (about 57 MB) the first time, verifies it and extracts the .mesh files. Returns the directory with
 // the meshes. `fetch` is passed in (Electron's net.fetch in the app).
-async function ensureGeometry(dir, fetch, log = () => {}) {
+async function ensureGeometry(dir, fetch, log = () => {}, map) {
   const done = path.join(dir, 'manifest.json');
-  if (fs.existsSync(done)) return dir;
+  if (fs.existsSync(done) && (!map || fs.existsSync(path.join(dir, `${map}.mesh`)))) return dir;
   const rel = await (await fetch(RELEASES, { headers: { 'User-Agent': 'cs2-demolab', Accept: 'application/vnd.github+json' } })).json();
   const asset = n => rel.assets?.find(a => a.name === n)?.browser_download_url;
   if (!asset('geometry.zip') || !asset('manifest.json')) throw new Error('The map geometry release has no geometry.zip');
   const manifest = await (await fetch(asset('manifest.json'))).json();
+  // Workshop maps may never be covered. Avoid downloading the whole pack for them.
+  if (map && Array.isArray(manifest.maps) && !manifest.maps.includes(map)) return dir;
   log(`downloading map geometry ${rel.tag_name}`);
   const res = await fetch(asset('geometry.zip'));
   if (!res.ok) throw new Error(`Map geometry download failed (HTTP ${res.status})`);

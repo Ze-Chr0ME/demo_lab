@@ -2,8 +2,9 @@
 // keep for every demo; the renderer adds them up with whatever filters are picked (mode, map, period).
 const { buildMatchStats, enemyKill } = require('./stats');
 const { weaponName } = require('./highlights');
+const { utilityStats } = require('./utilityStats');
 
-const PROFILE_VERSION = 1; // bump when the summary below changes
+const PROFILE_VERSION = 2; // bump when the summary below changes
 
 function gameMode(core) {
   if (/^rush/i.test(core.map || '')) return 'Rush';
@@ -38,6 +39,7 @@ function matchSummary(core, events, steamid) {
     clutches: p.clutches, multi: p.multi, tradeKills: p.tradeKills,
     utilityDamage: p.utilityDamage, enemiesFlashed: p.enemiesFlashed, flashAssists: p.flashAssists,
     weapons,
+    util: utilityStats(core, events)[steamid] || null, // UTIL_FIELDS (lib/utilityStats.js)
     mates: mine.players.filter(x => x.steamid !== steamid).map(x => [x.steamid, x.name]),
   };
 }

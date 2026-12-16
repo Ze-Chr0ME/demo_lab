@@ -1,0 +1,443 @@
+use anyhow::{Result, ensure};
+use awpy::{Parser, PlayerState};
+use glam::Vec3;
+use serde::{Deserialize, Serialize};
+use std::{collections::HashMap, fs, path::Path, time::Instant};
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize, Debug)]
+pub struct Pose {
+    pub tick: i32,
+    pub xyz: [f32; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub eye: f32,
+    pub velocity: [f32;2],
+    pub cycle:f32,
+    pub air_since:i32,
+    pub reload_since:i32,
+    pub equipped_since:i32,
+    pub ct: bool,
+    pub hp: u8,
+    pub armor: u8,
+    pub scoped: bool,
+    pub bomb: bool,
+    pub item: u16,
+}
+impl Pose {
+    pub fn pos(self) -> Vec3 {
+        Vec3::from(self.xyz)
+    }
+    pub fn eyes(self) -> Vec3 {
+        self.pos() + Vec3::Z * self.eye
+    }
+    pub fn forward(self) -> Vec3 {
+        let (s, c) = self.yaw.to_radians().sin_cos();
+        let (z, h) = (-self.pitch).to_radians().sin_cos();
+        Vec3::new(c * h, s * h, z)
+    }
+}
+#[derive(Serialize, Deserialize)]
+pub struct Track {
+    pub id: u64,
+    pub name: String,
+    pub poses: Vec<Pose>,
+}
+impl Track {
+    pub fn at(&self, t: f32) -> Option<Pose> {
+        let i = self.poses.partition_point(|p| p.tick as f32 <= t);
+        let mut a = *self.poses.get(i.checked_sub(1)?)?;
+        if t - a.tick as f32 > 8. {
+            return None;
+        }
+        if let Some(b) = self.poses.get(i) {
+            let dt = b.tick - a.tick;
+            if (1..=8).contains(&dt) && a.pos().distance_squared(b.pos()) < 96. * 96. {
+                let f = (t - a.tick as f32) / dt as f32;
+                a.xyz = a.pos().lerp(b.pos(), f).into();
+                let delta = |x: f32, y: f32| ((y - x + 180.).rem_euclid(360.) - 180.) * f;
+                a.yaw += delta(a.yaw, b.yaw);
+                a.pitch += delta(a.pitch, b.pitch);
+                a.eye += (b.eye - a.eye) * f;
+                a.cycle+=(b.cycle-a.cycle)*f;
+                for (u,v) in a.velocity.iter_mut().zip(b.velocity){ *u+=(v-*u)*f; }
+            }
+        }
+        Some(a)
+    }
+}
+#[derive(Serialize, Deserialize)]
+pub struct Round {
+    pub num: i32,
+    pub start: i32,
+    pub live: i32,
+    pub end: i32,
+    pub ct: bool,
+}
+#[derive(Serialize, Deserialize)]
+pub struct Kill {
+    pub tick: i32,
+    pub killer: u64,
+    pub victim: u64,
+    pub item: String,
+    pub head: bool,
+}
+#[derive(Serialize, Deserialize)]
+pub struct Effect {
+    pub start: i32,
+    pub end: i32,
+    pub pos: [f32; 3],
+    pub smoke: bool,
+}
+#[derive(Serialize, Deserialize)]
+pub struct Demo {
+    pub hz: f32,
+    pub tracks: Vec<Track>,
+    pub rounds: Vec<Round>,
+    pub items: Vec<String>,
+    pub kills: Vec<Kill>,
+    pub effects: Vec<Effect>,
+    pub shots: Vec<(i32, u64)>,
+    pub flashes: Vec<(i32, u64, f32)>,
+    pub bomb: Vec<(i32, String, [f32; 3])>,
+    pub flights: Vec<(i32, [f32; 3])>,
+}
+// Convert each keyframe segment as it decodes. Keeping millions of full PlayerState
+// values (including inventory strings) until the last segment finishes is expensive.
+#[derive(Default)]
+struct Segment {
+    players: HashMap<u64, (String, Vec<Pose>)>,
+    items: Vec<&'static str>,
+}
+impl Extend<PlayerState> for Segment {
+    fn extend<T: IntoIterator<Item = PlayerState>>(&mut self, rows: T) {
+        for r in rows {
+            let (Some(x), Some(y), Some(z), Some(id), Some(side)) =
+                (r.x, r.y, r.z, r.steamid, r.side)
+            else {
+                continue;
+            };
+            if id == 0
+                || !matches!(side, "terrorist" | "counter-terrorist")
+                || ![x, y, z, r.pitch, r.yaw].iter().all(|v| v.is_finite())
+            {
+                continue;
+            }
+            let item = r.active_weapon.unwrap_or("");
+            let item = self
+                .items
+                .iter()
+                .position(|v| *v == item)
+                .unwrap_or_else(|| {
+                    self.items.push(item);
+                    self.items.len() - 1
+                });
+            let (_, poses) = self
+                .players
+                .entry(id)
+                .or_insert_with(|| (r.name.unwrap_or_else(|| id.to_string()), vec![]));
+            poses.push(Pose {
+                tick: r.tick,
+                xyz: [x, y, z],
+                yaw: r.yaw,
+                pitch: r.pitch,
+                eye: if r.is_crouched { 46. } else { 64. },
+                velocity:[r.velocity_x.unwrap_or_default(),r.velocity_y.unwrap_or_default()],
+                cycle:0.,
+                air_since:if r.is_jumping {r.tick}else{-1},
+                reload_since:if r.is_reloading==Some(true) {r.tick}else{-1},
+                equipped_since:r.tick,
+                ct: side == "counter-terrorist",
+                hp: r.health.clamp(0, 100) as u8,
+                armor: r.armor.clamp(0, 100) as u8,
+                scoped: r.is_scoped,
+                bomb: r.has_bomb,
+                item: item as u16,
+            });
+        }
+    }
+}
+
+impl Demo {
+    pub fn load(path: &Path) -> Result<Self> {
+        let now = Instant::now();
+        let meta = path.metadata()?;
+        let cache = directories::ProjectDirs::from("", "", "DustReplay").map(|d| {
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut h = DefaultHasher::new();
+            (path.canonicalize().ok(), meta.len(), meta.modified().ok()).hash(&mut h);
+            d.cache_dir().join(format!("v2-{:016x}.bin", h.finish()))
+        });
+        if let Some(file) = &cache
+            && let Ok(raw) = fs::read(file)
+            && let Ok(demo) = bincode::deserialize::<Self>(&raw)
+            && !demo.tracks.is_empty()
+            && !demo.rounds.is_empty()
+        {
+            eprintln!("Replay cache loaded in {:.2?}", now.elapsed());
+            return Ok(demo);
+        }
+        let parser = Parser::from_file(path)?;
+        let map = parser.file_header()?.map_name.unwrap_or_default();
+        ensure!(
+            map == "de_dust2",
+            "This viewer supports Dust II. This demo is {map}."
+        );
+        let hz = parser.tickrate().round().clamp(1., 256.);
+        let input = parser.player_stats_inputs_selected(None, awpy::EventDatasetSelection::ALL)?;
+        let rounds: Vec<_> = input
+            .rounds()
+            .iter()
+            .map(|r| {
+                let start = r.start_tick.or(r.freeze_end_tick).unwrap_or_default();
+                Round {
+                    num: r.round_num,
+                    start,
+                    live: r.freeze_end_tick.unwrap_or(start),
+                    end: r.end_tick,
+                    ct: r.winner == 3,
+                }
+            })
+            .collect();
+        ensure!(!rounds.is_empty(), "No playable rounds found");
+        let first = rounds[0].start;
+        let last = rounds.last().unwrap().end + (hz * 5.) as i32;
+        let events = input.event_datasets();
+        let kills = events
+            .kills
+            .iter()
+            .filter(|k| k.tick >= first)
+            .map(|k| Kill {
+                tick: k.tick,
+                killer: k.attacker_steamid.unwrap_or_default(),
+                victim: k.victim_steamid.unwrap_or_default(),
+                item: k.weapon.clone(),
+                head: k.headshot,
+            })
+            .collect();
+        let shots = events
+            .shots
+            .iter()
+            .filter_map(|s| Some((s.tick, s.steamid?)))
+            .collect();
+        let flashes = events
+            .blinds
+            .iter()
+            .filter_map(|s| Some((s.tick, s.victim_steamid?, s.duration)))
+            .collect();
+        let bomb = events
+            .bomb
+            .iter()
+            .map(|s| {
+                (
+                    s.tick,
+                    s.event.clone(),
+                    [
+                        s.x.unwrap_or_default(),
+                        s.y.unwrap_or_default(),
+                        s.z.unwrap_or_default(),
+                    ],
+                )
+            })
+            .collect();
+        let projectiles = parser.projectiles()?;
+        let effects = projectiles
+            .smokes
+            .iter()
+            .map(|s| Effect {
+                start: s.start_tick,
+                end: s.end_tick,
+                pos: [s.x, s.y, s.z],
+                smoke: true,
+            })
+            .chain(projectiles.fires.iter().map(|s| Effect {
+                start: s.start_tick,
+                end: s.end_tick,
+                pos: [s.x, s.y, s.z],
+                smoke: false,
+            }))
+            .collect();
+        let mut flights: Vec<_> = projectiles
+            .grenades
+            .iter()
+            .map(|s| (s.tick, [s.x, s.y, s.z]))
+            .collect();
+        flights.sort_unstable_by_key(|s| s.0);
+        let mut players = HashMap::new();
+        let mut items = Vec::new();
+        for segment in
+            parser.snapshots_query_chunks::<Segment>(None, &Default::default(), first, last)?
+        {
+            let remap: Vec<u16> = segment
+                .items
+                .into_iter()
+                .map(|s| {
+                    items.iter().position(|v| v == s).unwrap_or_else(|| {
+                        items.push(s.to_string());
+                        items.len() - 1
+                    }) as u16
+                })
+                .collect();
+            for (id, (name, mut rows)) in segment.players {
+                for p in &mut rows {
+                    p.item = remap[p.item as usize]
+                }
+                players
+                    .entry(id)
+                    .or_insert_with(|| Track {
+                        id,
+                        name,
+                        poses: vec![],
+                    })
+                    .poses
+                    .append(&mut rows);
+            }
+        }
+        let mut tracks: Vec<_> = players.into_values().collect();
+        ensure!(!tracks.is_empty(), "No player perspectives in this demo");
+        tracks.sort_by_key(|p| p.id);
+        for tr in &mut tracks {
+            // The snapshot exposes duck as a bit. Ease the height over a few ticks.
+            let mut prev = Pose::default();
+            for p in &mut tr.poses {
+                if prev.eye > 0. && p.tick - prev.tick == 1 {
+                    p.eye = prev.eye + (p.eye - prev.eye).clamp(-2., 2.);
+                    let speed=glam::Vec2::from(p.velocity).length();
+                    // Integrate stride phase once, independent of render rate or seeks.
+                    p.cycle=prev.cycle+(speed/136.).clamp(0.,1.35)/hz;
+                    if p.air_since>=0 && prev.air_since>=0 {p.air_since=prev.air_since}
+                    if p.item==prev.item && prev.hp>0 {
+                        p.equipped_since=prev.equipped_since;
+                        if p.reload_since>=0 && prev.reload_since>=0{p.reload_since=prev.reload_since}
+                    }
+                }
+                prev = *p;
+            }
+        }
+        let demo = Demo {
+            hz,
+            tracks,
+            rounds,
+            items,
+            kills,
+            effects,
+            shots,
+            flashes,
+            bomb,
+            flights,
+        };
+        eprintln!(
+            "Decoded {} rounds, {} players, {} kills, {} effects in {:.2?}",
+            demo.rounds.len(),
+            demo.tracks.len(),
+            demo.kills.len(),
+            demo.effects.len(),
+            now.elapsed()
+        );
+        if let Some(file) = cache
+            && let Ok(bytes) = bincode::serialize(&demo)
+        {
+            let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
+            let _ = fs::create_dir_all(file.parent().unwrap());
+            if fs::write(&tmp, bytes).is_ok() {
+                let _ = fs::rename(tmp, file);
+            }
+        }
+        Ok(demo)
+    }
+    pub fn name(&self, id: u64) -> &str {
+        self.tracks
+            .iter()
+            .find(|p| p.id == id)
+            .map_or("World", |p| &p.name)
+    }
+    pub fn round_at(&self, t: f32) -> usize {
+        self.rounds
+            .partition_point(|r| r.start as f32 <= t)
+            .saturating_sub(1)
+    }
+    pub fn end(&self) -> f32 {
+        self.rounds.last().unwrap().end as f32 + 4. * self.hz
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn pair() -> Track {
+        Track {
+            id: 1,
+            name: String::new(),
+            poses: vec![
+                Pose {
+                    tick: 120,
+                    xyz: [0.; 3],
+                    yaw: 179.,
+                    pitch: 10.,
+                    eye: 64.,
+                    hp: 100,
+                    ..Default::default()
+                },
+                Pose {
+                    tick: 121,
+                    xyz: [2., 4., 8.],
+                    yaw: -179.,
+                    pitch: 30.,
+                    eye: 62.,
+                    hp: 0,
+                    ..Default::default()
+                },
+            ],
+        }
+    }
+    #[test]
+    fn sample_between_ticks() {
+        let tr = pair();
+        let p = tr.at(120.5).unwrap();
+        assert_eq!(p.xyz, [1., 2., 4.]);
+        assert_eq!(p.yaw, 180.);
+        assert_eq!(p.pitch, 20.);
+        assert_eq!(p.eye, 63.);
+        assert_eq!(p.hp, 100);
+        assert_eq!(tr.at(121.).unwrap().hp, 0);
+        assert!(p.forward().x < 0. && p.forward().z < 0.);
+    }
+    #[test]
+    fn no_interpolation_over_respawns_or_gaps() {
+        let mut tr = pair();
+        tr.poses[1].xyz[0] = 1000.;
+        assert_eq!(tr.at(120.9).unwrap().xyz, [0.; 3]);
+        tr.poses[1].tick = 240;
+        assert!(tr.at(119.).is_none());
+        assert!(tr.at(140.).is_none());
+        assert!(tr.at(300.).is_none());
+    }
+    #[test]
+    fn compact_track_round_trip() {
+        let tr = pair();
+        let bytes = bincode::serialize(&tr).unwrap();
+        let loaded: Track = bincode::deserialize(&bytes).unwrap();
+        assert_eq!(loaded.at(120.5).unwrap().yaw, 180.);
+    }
+    #[test]
+    #[ignore = "Set DUST_TEST_DEMO to a local 5v5 Dust II demo"]
+    fn real_match() -> Result<()> {
+        let d = Demo::load(Path::new(&std::env::var_os("DUST_TEST_DEMO").unwrap()))?;
+        assert!(d.tracks.len() >= 10 && !d.kills.is_empty());
+        assert!(d.rounds.windows(2).all(|rs| rs[0].start < rs[1].start));
+        assert!(d.shots.windows(2).all(|ss| ss[0].0 <= ss[1].0));
+        for tr in &d.tracks {
+            assert!(tr.poses.windows(2).all(|p| p[0].tick <= p[1].tick));
+            assert!(tr.poses.iter().all(|p| (p.item as usize) < d.items.len()));
+        }
+        let live = d.rounds[0].live as f32;
+        assert!(
+            d.tracks
+                .iter()
+                .filter_map(|p| p.at(live))
+                .filter(|p| p.hp > 0)
+                .count()
+                >= 8
+        );
+        Ok(())
+    }
+}

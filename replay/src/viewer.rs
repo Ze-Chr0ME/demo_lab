@@ -1,0 +1,749 @@
+use crate::{
+    actors,
+    demo::{Demo, Pose},
+    render::{Renderer, View},
+};
+use eframe::egui::{
+    self, Align2, Color32 as Color, FontId, Key, Rect, RichText, Sense, Stroke, ViewportCommand,
+    pos2, vec2,
+};
+use glam::{Mat4, Vec3};
+use std::{sync::Arc, time::Instant};
+
+pub const ACCENT: Color = Color::from_rgb(99, 228, 203);
+const CT: Color = Color::from_rgb(119, 193, 255);
+const T: Color = Color::from_rgb(255, 185, 101);
+const MUTED: Color = Color::from_rgb(150, 166, 186);
+const DARK: Color = Color::from_rgba_premultiplied(10, 15, 22, 222);
+fn team(ct: bool) -> Color {
+    if ct { CT } else { T }
+}
+fn clock(s: f32) -> String {
+    let s = s.max(0.).ceil() as i32;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+pub struct Viewer {
+    d: Demo,
+    t: f32,
+    residual: f32,
+    playing: bool,
+    speed: f32,
+    player: usize,
+    free: Option<Pose>,
+    last: Instant,
+    full: bool,
+    clean: bool,
+    auto: bool,
+    rate: f32,
+    bench: Option<Vec<f32>>,
+}
+impl Viewer {
+    pub fn new(d: Demo, bench: bool) -> Self {
+        let t = d.rounds[0].live as f32;
+        let player = d
+            .tracks
+            .iter()
+            .position(|p| p.at(t).is_some_and(|p| p.hp > 0))
+            .unwrap_or_default();
+        Self {
+            d,
+            t,
+            residual: 0.,
+            playing: bench,
+            speed: 1.,
+            player,
+            free: None,
+            last: Instant::now(),
+            full: false,
+            clean: false,
+            auto: true,
+            rate: 0.,
+            bench: bench.then(Vec::new),
+        }
+    }
+    /// Opens at a given demo tick and in a given player's eyes (DemoLab passes the moment
+    /// shown in its 2D replay). Out-of-range ticks are clamped; an unknown player is ignored.
+    pub fn start_at(&mut self, tick: Option<f32>, player: Option<u64>) {
+        if let Some(t) = tick {
+            let first = self.d.rounds.first().map_or(0., |r| r.start as f32);
+            self.t = t.clamp(first, self.d.end());
+        }
+        if let Some(i) = player.and_then(|id| self.d.tracks.iter().position(|p| p.id == id)) {
+            self.player = i;
+            self.free = None;
+            // Staying with that player after their death is what "open in their eyes" means.
+            self.auto = false;
+        }
+    }
+    fn switch(&mut self, step: isize) {
+        let n = self.d.tracks.len() as isize;
+        for i in 1..=n {
+            let j = (self.player as isize + i * step).rem_euclid(n) as usize;
+            if self.d.tracks[j].at(self.t).is_some_and(|p| p.hp > 0) {
+                self.player = j;
+                self.free = None;
+                break;
+            }
+        }
+    }
+    fn toggle_free(&mut self) {
+        if self.free.take().is_none()
+            && let Some(mut p) = self.d.tracks[self.player].at(self.t)
+        {
+            p.xyz = p.eyes().into();
+            p.eye = 0.;
+            p.scoped = false;
+            self.free = Some(p);
+        }
+    }
+    fn keys(&mut self, ctx: &egui::Context, dt: f32) {
+        let key = |k| ctx.input(|i| i.key_pressed(k));
+        if key(Key::Space) {
+            self.toggle_play()
+        }
+        if key(Key::H) {
+            self.clean = !self.clean
+        }
+        if key(Key::F11) || (self.full && key(Key::Escape)) {
+            self.full = !self.full;
+            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.full));
+        }
+        if key(Key::F) {
+            self.toggle_free()
+        }
+        if key(Key::Tab) {
+            self.switch(if ctx.input(|i| i.modifiers.shift) {
+                -1
+            } else {
+                1
+            })
+        }
+        for (i, k) in [
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+            Key::Num7,
+            Key::Num8,
+            Key::Num9,
+            Key::Num0,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if i < self.d.tracks.len() && key(k) {
+                self.player = i;
+                self.free = None
+            }
+        }
+        let round = self.d.round_at(self.t);
+        if key(Key::ArrowUp) {
+            self.t = self.d.rounds[round.saturating_sub(1)].live as f32
+        }
+        if key(Key::ArrowDown) {
+            self.t = self.d.rounds[(round + 1).min(self.d.rounds.len() - 1)].live as f32
+        }
+        for (k, dir) in [(Key::ArrowLeft, -1.), (Key::ArrowRight, 1.)] {
+            if key(k) {
+                if ctx.input(|i| i.modifiers.shift) {
+                    self.playing = false;
+                    self.t = self.t.round() + dir
+                } else {
+                    self.t += dir * self.d.hz * 5.
+                }
+            }
+        }
+        if let Some(p) = &mut self.free {
+            let axis =
+                |a, b| ctx.input(|i| i.key_down(a) as i32 as f32 - i.key_down(b) as i32 as f32);
+            let f = p.forward();
+            let step = f * axis(Key::W, Key::S)
+                + f.cross(Vec3::Z).normalize_or_zero() * axis(Key::D, Key::A)
+                + Vec3::Z * axis(Key::E, Key::Q);
+            let speed = if ctx.input(|i| i.modifiers.shift) {
+                1200.
+            } else {
+                420.
+            };
+            if step != Vec3::ZERO {
+                p.xyz = (p.pos() + step.normalize() * dt * speed).into();
+                ctx.request_repaint()
+            }
+        }
+    }
+    fn toggle_play(&mut self) {
+        if self.t >= self.d.end() {
+            self.t = self.d.rounds[0].live as f32;
+        }
+        self.playing = !self.playing;
+    }
+    fn controls(&mut self, ctx: &egui::Context) -> bool {
+        let mut open = false;
+        egui::TopBottomPanel::top("top").show(ctx, |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.set_height(42.);
+                ui.label(RichText::new("  DUST II").strong().size(17.).color(ACCENT));
+                ui.separator();
+                if ui
+                    .selectable_label(self.free.is_none(), "True view")
+                    .clicked()
+                {
+                    self.free = None
+                }
+                if ui
+                    .selectable_label(self.free.is_some(), "Free cam")
+                    .on_hover_text(
+                        "F   ·   Drag to look, WASD to move, Q/E down/up, Shift to boost",
+                    )
+                    .clicked()
+                    && self.free.is_none()
+                {
+                    self.toggle_free()
+                }
+                egui::ComboBox::from_id_salt("player")
+                    .width(168.)
+                    .selected_text(&self.d.tracks[self.player].name)
+                    .show_ui(ui, |ui| {
+                        for (i, tr) in self.d.tracks.iter().enumerate() {
+                            let p = tr.at(self.t);
+                            let text = format!(
+                                "{}    {}    {} HP",
+                                (i + 1) % 10,
+                                tr.name,
+                                p.map_or(0, |p| p.hp)
+                            );
+                            if ui
+                                .selectable_label(
+                                    i == self.player,
+                                    RichText::new(text).color(p.map_or(MUTED, |p| team(p.ct))),
+                                )
+                                .clicked()
+                            {
+                                self.player = i;
+                                self.free = None;
+                            }
+                        }
+                    });
+                ui.checkbox(&mut self.auto, "Follow alive")
+                    .on_hover_text("Switch to a living player after death");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    open = ui
+                        .button("Open demo")
+                        .on_hover_text("Ctrl+O   ·   Drop a .dem anywhere")
+                        .clicked();
+                    if ui
+                        .button("Cinema")
+                        .on_hover_text("H to hide or restore controls   ·   F11 fullscreen")
+                        .clicked()
+                    {
+                        self.clean = true
+                    }
+                    ui.label(
+                        RichText::new(if self.playing {
+                            format!("{:.0} fps", self.rate)
+                        } else {
+                            "Paused".into()
+                        })
+                        .monospace()
+                        .color(MUTED),
+                    );
+                });
+            });
+        });
+        egui::TopBottomPanel::bottom("transport").show(ctx, |ui| {
+            ui.add_space(6.);
+            self.timeline(ui);
+            ui.add_space(7.);
+        });
+        open
+    }
+    fn timeline(&mut self, ui: &mut egui::Ui) {
+        let ri = self.d.round_at(self.t);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(" ROUNDS ").size(11.).strong().color(MUTED));
+            ui.spacing_mut().item_spacing.x = 3.;
+            egui::ScrollArea::horizontal()
+                .max_height(35.)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (i, r) in self.d.rounds.iter().enumerate() {
+                            let label = RichText::new(r.num.to_string()).color(team(r.ct)).strong();
+                            let button = egui::Button::new(label).selected(i == ri);
+                            let winner = if r.ct { "CT" } else { "T" };
+                            let resp = ui
+                                .add_sized([27., 24.], button)
+                                .on_hover_text(format!("Round {}   ·   {winner} win", r.num));
+                            if resp.clicked() {
+                                self.t = r.live as f32
+                            }
+                        }
+                    });
+                });
+        });
+        let ri = self.d.round_at(self.t);
+        let r = &self.d.rounds[ri];
+        let start = r.start as f32;
+        let stop = self
+            .d
+            .rounds
+            .get(ri + 1)
+            .map_or(self.d.end(), |n| n.start as f32);
+        let span = (stop - start).max(1.);
+        let (rect, res) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 31.), Sense::click_and_drag());
+        let bar = rect.shrink2(vec2(8., 13.));
+        if let Some(pos) = res.interact_pointer_pos() {
+            self.t = start + ((pos.x - bar.left()) / bar.width()).clamp(0., 1.) * span;
+        }
+        let x = |t: f32| bar.left() + bar.width() * ((t - start) / span).clamp(0., 1.);
+        let paint = ui.painter();
+        paint.rect_filled(bar, 3., Color::from_rgb(55, 67, 81));
+        paint.rect_filled(
+            Rect::from_min_max(bar.min, pos2(x(self.t), bar.bottom())),
+            3.,
+            ACCENT,
+        );
+        for k in self
+            .d
+            .kills
+            .iter()
+            .filter(|k| k.tick >= r.start && (k.tick as f32) < stop)
+        {
+            let mid = pos2(x(k.tick as f32), bar.center().y);
+            paint.line_segment(
+                [mid - vec2(0., 7.), mid + vec2(0., 7.)],
+                Stroke::new(2_f32, T),
+            );
+            if res.hover_pos().is_some_and(|p| (p.x - mid.x).abs() < 4.) {
+                let attacker = self.d.name(k.killer);
+                let victim = self.d.name(k.victim);
+                res.clone()
+                    .on_hover_text(format!("{attacker}   ›   {victim}   ·   {}", k.item));
+                if res.clicked() {
+                    self.t = (k.tick as f32 - 2. * self.d.hz).max(start);
+                    if let Some(i) = self.d.tracks.iter().position(|p| p.id == k.killer) {
+                        self.player = i;
+                        self.free = None;
+                    }
+                }
+            }
+        }
+        paint.circle_filled(pos2(x(self.t), bar.center().y), 6., Color::WHITE);
+        let elapsed = clock((self.t - start) / self.d.hz);
+        let length = clock(span / self.d.hz);
+        let status = format!(
+            "R{:02}   {elapsed} / {length}   ·   Tick {:06}",
+            r.num, self.t as i32
+        );
+        const SHORTCUTS: &str = "Space   Play / pause
+← →   Seek 5 s   ·   Shift for one tick
+↑ ↓   Round   ·   Tab   Next alive
+1–0   Player   ·   F   Free camera
+Click a gold mark to watch a kill
+H   Cinema   ·   F11   Fullscreen";
+        ui.horizontal(|ui| {
+            let label = if self.playing {
+                "  Pause  "
+            } else {
+                "   Play   "
+            };
+            if ui.button(label).clicked() {
+                self.toggle_play()
+            }
+            ui.label(RichText::new(status).monospace());
+            ui.separator();
+            for s in [0.25, 0.5, 1., 2., 4., 8.] {
+                if ui
+                    .selectable_label(self.speed == s, format!("{s}×"))
+                    .clicked()
+                {
+                    self.speed = s
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(RichText::new("Shortcuts  ? ").color(MUTED))
+                    .on_hover_text(SHORTCUTS);
+            });
+        });
+    }
+    pub fn ui(&mut self, ctx: &egui::Context, renderer: &Arc<Renderer>) -> bool {
+        let dt = self.last.elapsed().as_secs_f32();
+        self.last = Instant::now();
+        if dt > 0. && dt < 0.1 {
+            self.rate = if self.rate == 0. {
+                1. / dt
+            } else {
+                1. / (0.94 / self.rate + 0.06 * dt)
+            }
+        }
+        if self.playing {
+            // Preserve sub-tick precision at high refresh rates late in a match.
+            let step = dt.min(0.25) * self.speed * self.d.hz + self.residual;
+            let next = self.t + step;
+            self.residual = step - (next - self.t);
+            self.t = next;
+        }
+        self.keys(ctx, dt.min(0.05));
+        let open = !self.clean && self.controls(ctx);
+        self.t = self.t.clamp(self.d.rounds[0].start as f32, self.d.end());
+        if self.t >= self.d.end() {
+            self.playing = false
+        }
+        if let Some(samples) = &mut self.bench {
+            samples.push(dt * 1000.);
+
+            let i = samples.len();
+            // Reproducible in-motion sequence through different players and rounds.
+            let k = &self.d.kills;
+            if !k.is_empty() {
+                let event = &k[((i / 90) * 13) % k.len()];
+                self.t = (event.tick as f32 - (90 - i % 90) as f32 * self.d.hz / 60.)
+                    .max(self.d.rounds[0].start as f32);
+                self.player = self
+                    .d
+                    .tracks
+                    .iter()
+                    .position(|p| p.id == event.killer)
+                    .unwrap_or(0);
+            }
+            if i == 990 {
+                let times = &mut samples[90..];
+                times.sort_by(f32::total_cmp);
+                let mean = times.iter().sum::<f32>() / times.len() as f32;
+                eprintln!(
+                    "900 frames at {:?} px, mean {mean:.2} ms ({:.1} FPS), median {:.2} ms, p95 {:.2} ms, p99 {:.2} ms",
+                    ctx.screen_rect().size() * ctx.pixels_per_point(),
+                    1000. / mean,
+                    times[450],
+                    times[855],
+                    times[891]
+                );
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+        }
+        let poses: Vec<_> = self.d.tracks.iter().map(|p| p.at(self.t)).collect();
+        if self.auto
+            && self.free.is_none()
+            && self.playing
+            && poses[self.player].is_none_or(|p| p.hp == 0)
+        {
+            self.switch(1)
+        }
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none())
+            .show(ctx, |ui| {
+                let (rect, res) = ui.allocate_exact_size(ui.available_size(), Sense::drag());
+                if res.dragged()
+                    && let Some(p) = &mut self.free
+                {
+                    p.yaw -= res.drag_delta().x * 0.2;
+                    p.pitch = (p.pitch + res.drag_delta().y * 0.2).clamp(-89., 89.);
+                }
+                let Some(p) = self.free.or(poses[self.player]) else {
+                    ui.painter().text(
+                        rect.center(),
+                        Align2::CENTER_CENTER,
+                        "No view at this tick   ·   Tab to switch player",
+                        FontId::proportional(17.),
+                        Color::WHITE,
+                    );
+                    return;
+                };
+                let forward = p.forward();
+                let eye = p.eyes();
+                let fov = if p.scoped { 40_f32 } else { 90_f32 };
+                let vfov = 2. * ((fov.to_radians() * 0.5).tan() * 0.75).atan();
+                let vp = Mat4::perspective_rh_gl(vfov, rect.aspect_ratio(), 1.5, 11000.)
+                    * Mat4::look_to_rh(eye, forward, Vec3::Z);
+                let (mut dynamic, smoked) = actors::geometry(&self.d,self.t,eye);
+                let draws=renderer.models.draws(&self.d,self.t,&poses,self.free.is_none().then_some(self.player),eye);
+                // Fill only untouched depth pixels with a horizon gradient.
+                let slope = (vfov * 0.5).tan() * forward.truncate().length();
+                for [x, y] in [[-1., -1.], [3., -1.], [-1., 3.]] {
+                    dynamic.push(crate::world::Vertex {
+                        xyz: [x, y, 0.999999],
+                        uv: [forward.z + y * slope, 0.],
+                        light: [0; 2],
+                        tint: [0; 4],
+                        layer: -2000.,
+                    });
+                }
+                renderer.paint(
+                    ui,
+                    rect,
+                    View {
+                        vp,
+                        eye,
+                        dynamic,
+                        draws,
+                        aspect: rect.aspect_ratio(),
+                        sync_gpu: self.bench.is_some(),
+                    },
+                );
+                let paint = ui.painter();
+                if smoked {
+                    paint.rect_filled(rect, 0., Color::from_rgb(163, 161, 157));
+                }
+                let m = rect.center();
+                if self.free.is_none() {
+                    let alpha = self
+                        .d
+                        .flashes
+                        .iter()
+                        .filter(|(t, id, _)| {
+                            *id == self.d.tracks[self.player].id && *t <= self.t as i32
+                        })
+                        .map(|(t, _, s)| {
+                            ((s - (self.t - *t as f32) / self.d.hz) * 165.).clamp(0., 225.) as u8
+                        })
+                        .max()
+                        .unwrap_or(0);
+                    if alpha > 0 {
+                        paint.rect_filled(rect, 0., Color::from_white_alpha(alpha));
+                    }
+                    if p.scoped {
+                        let radius = rect.height() * 0.49;
+                        let mut mask = egui::Mesh::default();
+                        for i in 0..=96 {
+                            let dir = egui::Vec2::angled(std::f32::consts::TAU * i as f32 / 96.);
+                            mask.colored_vertex(m + dir * radius, Color::BLACK);
+                            mask.colored_vertex(m + dir * rect.size().length(), Color::BLACK);
+                            if i > 0 {
+                                let j = 2 * i;
+                                mask.add_triangle(j - 2, j - 1, j);
+                                mask.add_triangle(j - 1, j, j + 1);
+                            }
+                        }
+                        paint.add(mask);
+                        for ray in [vec2(1., 0.), vec2(0., 1.)] {
+                            paint.line_segment(
+                                [m - ray * radius, m + ray * radius],
+                                (1., Color::BLACK),
+                            );
+                        }
+                    } else {
+                        for dir in [vec2(1., 0.), vec2(-1., 0.), vec2(0., 1.), vec2(0., -1.)] {
+                            let line = [m + dir * 3., m + dir * 9.];
+                            paint.line_segment(line, (3., Color::BLACK));
+                            paint.line_segment(line, (1.6, ACCENT));
+                        }
+                    }
+                }
+                if !self.clean {
+                    self.hud(ui, rect, p, &poses)
+                }
+            });
+        if self.playing || self.bench.is_some() {
+            ctx.request_repaint()
+        }
+        open
+    }
+    fn hud(&self, ui: &egui::Ui, rect: Rect, p: Pose, poses: &[Option<Pose>]) {
+        let paint = ui.painter();
+        let badge = |at: egui::Pos2, align: Align2, text: String, color: Color| {
+            let galley = paint.layout_no_wrap(text, FontId::proportional(15.), color);
+            let r = align.anchor_size(at, galley.size() + vec2(24., 14.));
+            paint.rect_filled(r, 5., DARK);
+            paint.galley(r.min + vec2(12., 7.), galley, color);
+        };
+        let ri = self.d.round_at(self.t);
+        let r = &self.d.rounds[ri];
+        let time = if self.t < r.live as f32 {
+            format!("Freeze  {}", clock((r.live as f32 - self.t) / self.d.hz))
+        } else if self.t >= r.end as f32 {
+            format!("{} win", if r.ct { "CT" } else { "T" })
+        } else if let Some((tick, event, _)) = self
+            .d
+            .bomb
+            .iter()
+            .rev()
+            .find(|e| e.0 >= r.start && e.0 <= self.t as i32)
+            && event == "finish_plant"
+        {
+            format!(
+                "Planted  {}",
+                clock(40. - (self.t - *tick as f32) / self.d.hz)
+            )
+        } else {
+            clock(115. - (self.t - r.live as f32) / self.d.hz)
+        };
+        let alive = |ct| {
+            poses
+                .iter()
+                .flatten()
+                .filter(|p| p.hp > 0 && p.ct == ct)
+                .count()
+        };
+        badge(
+            rect.center_top() + vec2(0., 16.),
+            Align2::CENTER_TOP,
+            format!(
+                "CT  {}      /      {}      /      {}  T",
+                alive(true),
+                time,
+                alive(false)
+            ),
+            Color::WHITE,
+        );
+        if self.free.is_some() {
+            badge(
+                rect.left_bottom() + vec2(16., -16.),
+                Align2::LEFT_BOTTOM,
+                "FREE   /   Drag to look    WASD move    Q/E height    Shift boost".into(),
+                ACCENT,
+            )
+        } else {
+            let item = &self.d.items[p.item as usize];
+            let tag = if p.hp == 0 {
+                "   /   DEAD"
+            } else if p.bomb {
+                "   /   C4"
+            } else {
+                ""
+            };
+            badge(
+                rect.left_bottom() + vec2(16., -16.),
+                Align2::LEFT_BOTTOM,
+                format!(
+                    "{}    /    {} HP    {} ARM    /    {}{}",
+                    self.d.tracks[self.player].name, p.hp, p.armor, item, tag
+                ),
+                team(p.ct),
+            );
+        }
+        for (i, k) in self
+            .d
+            .kills
+            .iter()
+            .rev()
+            .filter(|k| {
+                k.tick >= r.start && (0.0..5.).contains(&((self.t - k.tick as f32) / self.d.hz))
+            })
+            .take(4)
+            .enumerate()
+        {
+            badge(
+                rect.right_top() + vec2(-16., 16. + i as f32 * 36.),
+                Align2::RIGHT_TOP,
+                format!(
+                    "{}   ·   {}{}   ›   {}",
+                    self.d.name(k.killer),
+                    k.item,
+                    if k.head { "  HS" } else { "" },
+                    self.d.name(k.victim)
+                ),
+                Color::WHITE,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::demo::{Round, Track};
+    fn fixture() -> Viewer {
+        let tracks = (1..=3)
+            .map(|id| Track {
+                id,
+                name: id.to_string(),
+                poses: vec![Pose {
+                    tick: 120,
+                    eye: 64.,
+                    hp: if id == 2 { 0 } else { 100 },
+                    ..Pose::default()
+                }],
+            })
+            .collect();
+        let rounds = (1..=2)
+            .map(|num| Round {
+                num,
+                start: num * 100,
+                live: num * 100 + 20,
+                end: num * 100 + 80,
+                ct: false,
+            })
+            .collect();
+        Viewer::new(
+            Demo {
+                tracks,
+                rounds,
+                hz: 64.,
+                items: vec!["".into()],
+                kills: vec![],
+                effects: vec![],
+                shots: vec![],
+                flashes: vec![],
+                bomb: vec![],
+                flights: vec![],
+            },
+            false,
+        )
+    }
+    fn press(v: &mut Viewer, key: Key, shift: bool) {
+        let modifiers = egui::Modifiers {
+            shift,
+            ..Default::default()
+        };
+        let raw = egui::RawInput {
+            modifiers,
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let _ = ctx.run(raw, |c| v.keys(c, 0.01));
+    }
+    #[test]
+    fn start_at_tick_and_player() {
+        let mut v = fixture();
+        v.start_at(Some(150.), Some(3));
+        assert_eq!(v.t, 150.);
+        assert_eq!(v.player, 2);
+        assert!(!v.auto);
+        v.start_at(Some(10.), Some(99));
+        assert_eq!(v.t, 100.);
+        assert_eq!(v.player, 2);
+        v.start_at(Some(1e9), None);
+        assert_eq!(v.t, v.d.end());
+    }
+    #[test]
+    fn switch_cameras_and_skip_dead() {
+        let mut v = fixture();
+        assert_eq!(v.player, 0);
+        press(&mut v, Key::F, false);
+        assert_eq!(v.free.unwrap().eyes(), Vec3::Z * 64.);
+        press(&mut v, Key::W, false);
+        assert!(v.free.unwrap().pos().x > 0.);
+        press(&mut v, Key::Tab, false);
+        assert!(v.free.is_none());
+        assert_eq!(v.player, 2);
+        press(&mut v, Key::Tab, true);
+        assert_eq!(v.player, 0);
+    }
+    #[test]
+    fn step_pause_and_restart() {
+        let mut v = fixture();
+        assert_eq!(v.d.round_at(199.9), 0);
+        assert_eq!(v.d.round_at(200.), 1);
+        press(&mut v, Key::ArrowDown, false);
+        assert_eq!(v.t, 220.);
+        press(&mut v, Key::Space, false);
+        assert!(v.playing);
+        press(&mut v, Key::ArrowLeft, true);
+        assert_eq!(v.t, 219.);
+        assert!(!v.playing);
+        v.t = v.d.end();
+        press(&mut v, Key::Space, false);
+        assert_eq!(v.t, 120.);
+        assert!(v.playing);
+    }
+}

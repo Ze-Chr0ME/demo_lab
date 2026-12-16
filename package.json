@@ -43,6 +43,13 @@
         "filter": [
           "ffmpeg.exe"
         ]
+      },
+      {
+        "from": "replay/target/release",
+        "to": "replay",
+        "filter": [
+          "dust-replay.exe"
+        ]
       }
     ],
     "win": {

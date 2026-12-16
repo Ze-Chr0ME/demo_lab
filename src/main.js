@@ -24,6 +24,11 @@ const { ROUNDS_VERSION } = require('./lib/rounds');
 const { MOVES_VERSION, reactionsOf, markKills } = require('./lib/killMoves');
 const { buildRounds, roundPositions } = require('./lib/economy');
 const { reviewDeaths, DEATHS_VERSION } = require('./lib/deaths');
+const { META_VERSION } = require('./lib/playerMeta');
+const { utilityStats } = require('./lib/utilityStats');
+const { decodeCrosshair } = require('./lib/crosshair');
+const { Hltv } = require('./lib/hltv');
+const { Replay3d } = require('./lib/replay3d');
 const share = require('./lib/share');
 const { ensureGeometry } = require('./lib/geometry');
 const { MatchDownloader, fetchGcMatches } = require('./lib/matches');
@@ -65,6 +70,8 @@ let faceit; // Faceit: match rooms where you click "Watch demo", and catching th
 let faceitState = 'unknown'; // same values as communityState
 let store; // DemoStore: parsed data, failures and custom names, keyed by demo content
 let utility; // UtilityStore: the Utility page's lineups
+let hltv; // Hltv: pro stats for the Compare page (hltv.json)
+let replay3d; // Replay3d: the native 3D replay viewer (replay/)
 let avatars; // AvatarStore: Steam profile pictures
 let themeArt; // ThemeArt: map screenshots and team logos from the CS2 install, for the themes
 let updater; // Updater: new DemoLab releases from GitHub
@@ -283,10 +290,21 @@ async function demoTrack(file) {
 // Map collision meshes for line of sight (see lib/geometry.js): downloaded once, the first time a
 // match is checked. Without them (offline, unknown map) the check falls back on radar spotting.
 let geometryJob = null;
-function geometryDir() {
+const missingMeshes = new Set();
+async function geometryDir(map) {
   const dir = path.join(app.getPath('userData'), 'geometry');
-  if (!geometryJob) geometryJob = ensureGeometry(dir, net.fetch, m => log('geometry:', m))
-    .catch(err => { log('geometry: unavailable', err.message); geometryJob = null; return null; });
+  if (meshFor(dir, map) || missingMeshes.has(map)) return dir;
+  if (geometryJob) {
+    await geometryJob;
+    return geometryDir(map);
+  }
+  geometryJob = ensureGeometry(dir, net.fetch, m => log('geometry:', m), map)
+    .then(() => {
+      if (!meshFor(dir, map)) missingMeshes.add(map);
+      return dir;
+    })
+    .catch(err => { log('geometry: unavailable', err.message); return null; })
+    .finally(() => { geometryJob = null; });
   return geometryJob;
 }
 const meshFor = (dir, map) => dir && fs.existsSync(path.join(dir, `${map}.mesh`));
@@ -304,8 +322,8 @@ async function demoIntegrity(file, { gentle = false } = {}) {
   if (cached?.los && cachedAim) return { core, facts: cached, aim: cachedAim };
   if (!checking.has(id)) {
     const job = (async () => {
-      if (!fs.existsSync(path.join(app.getPath('userData'), 'geometry', 'manifest.json'))) send('integrity:progress', { id, progress: 0, phase: 'geometry' });
-      const dir = await geometryDir();
+      if (!meshFor(path.join(app.getPath('userData'), 'geometry'), core.map)) send('integrity:progress', { id, progress: 0, phase: 'geometry' });
+      const dir = await geometryDir(core.map);
       if (cached && cachedAim && !meshFor(dir, core.map)) return { facts: cached, aim: cachedAim };
       const run = parseQueue.then(() => new Promise((resolve, reject) => {
         const w = new Worker(path.join(__dirname, 'lib', 'parseWorker.js'), { workerData: { file, mode: 'integrity', core, geometryDir: dir, lowEnd: s().lowEnd || gentle } });
@@ -375,6 +393,31 @@ async function demoMoves(file) {
     parseQueue = job.catch(() => {});
   }
   return movesJobs.get(id);
+}
+
+// Ranks and crosshair codes of the players (lib/playerMeta.js). New demos get them with the first parse; demos
+// read before that get them here, in the same queue (a fraction of a second each).
+const metaJobs = new Map();
+async function demoMeta(file) {
+  const core = await parseDemo(file);
+  const id = store.idOf(file);
+  const cached = store.readExtra(store.metaFile(id), META_VERSION);
+  if (cached) return cached;
+  if (!metaJobs.has(id)) {
+    const job = parseQueue.then(() => new Promise((resolve, reject) => {
+      const w = new Worker(path.join(__dirname, 'lib', 'parseWorker.js'), { workerData: { file, mode: 'meta', core } });
+      w.once('message', msg => {
+        w.terminate();
+        if (!msg.ok) return reject(new Error(`Could not read the ranks: ${msg.error}`));
+        fs.writeFileSync(store.metaFile(id), JSON.stringify(msg.data));
+        resolve(msg.data);
+      });
+      w.once('error', reject);
+    })).finally(() => metaJobs.delete(id));
+    metaJobs.set(id, job);
+    parseQueue = job.catch(() => {});
+  }
+  return metaJobs.get(id);
 }
 
 // Per demo, the kills' crosshair (moves file) and reaction (aim facts) for the Flick, Lucky and Fast reaction tags.
@@ -532,16 +575,19 @@ function deathsOf(id, steamid) {
 // player of every demo you have). One row per player:
 //   [steamid, rounds, rating, kills, deaths, assists, damage, kastRounds, hsKills, firstKills, firstDeaths,
 //    tradeKills, utilityDamage, enemiesFlashed, multi-kill rounds, clutches won, clutches played, won (1/0),
-//    death tags {tag: n} or null when the round facts aren't there yet]
-const LOBBY_VERSION = 1;
+//    death tags {tag: n} or null when the round facts aren't there yet, utility (UTIL_FIELDS of
+//    lib/utilityStats.js) or null, rank type (11 Premier, 12 Competitive, 7 Wingman, 0 none), rank]
+const LOBBY_VERSION = 2;
 function lobbyOf(id) {
   const key = `lob|${id}`;
   const hasFacts = !!store.readExtra(store.roundsFile(id), ROUNDS_VERSION);
+  const meta = store.readExtra(store.metaFile(id), META_VERSION);
   const cached = store.derived(key, LOBBY_VERSION);
-  if (cached !== undefined && (cached === null || cached.deaths || !hasFacts)) return cached;
+  if (cached !== undefined && (cached === null || ((cached.deaths || !hasFacts) && (cached.ranks || !meta)))) return cached;
   const core = store.readCore(id), events = core && store.readEvents(id);
   if (!events) return undefined;
   const st = buildMatchStats(core, events, null);
+  const util = utilityStats(core, events);
   const facts = hasFacts ? store.readExtra(store.roundsFile(id), ROUNDS_VERSION) : null;
   const rows = [];
   for (const t of st.teams) {
@@ -554,12 +600,28 @@ function lobbyOf(id) {
       const other = st.teams.find(x => x !== t);
       rows.push([p.steamid, p.rounds, p.rating == null ? null : Math.round(p.rating * 1000) / 1000, p.kills, p.deaths, p.assists, p.damage, p.kastRounds, p.hsKills,
         p.firstKills, p.firstDeaths, p.tradeKills, p.utilityDamage, p.enemiesFlashed, Object.values(p.multi).reduce((a, b) => a + b, 0),
-        p.clutches.won, p.clutches.played, t.score > (other?.score ?? 0) ? 1 : 0, tags]);
+        p.clutches.won, p.clutches.played, t.score > (other?.score ?? 0) ? 1 : 0, tags,
+        util[p.steamid] || null, meta?.players[p.steamid]?.rankType || 0, meta?.players[p.steamid]?.rank || 0]);
     }
   }
-  const value = { map: core.map, mode: gameMode(core), deaths: !!facts, rows };
+  const value = { map: core.map, mode: gameMode(core), deaths: !!facts, ranks: !!meta, rows };
   store.setDerived(key, LOBBY_VERSION, value);
   return value;
+}
+
+// A player's rank and crosshair in one demo: { rankType, rank, wins, ifWin, ifLoss, crosshair: code,
+// xhair: decoded (lib/crosshair.js) } or null when the demo's meta pass hasn't run.
+const metaCache = new Map();
+function metaOf(id, steamid) {
+  const f = store.metaFile(id);
+  let m = metaCache.get(id);
+  if (m === undefined) {
+    m = store.readExtra(f, META_VERSION);
+    if (m) metaCache.set(id, m);
+  }
+  const p = m?.players[steamid];
+  if (!p) return null;
+  return { ...p, xhair: decodeCrosshair(p.crosshair) };
 }
 
 // Per tag, how many of the deaths have it (for the overview, which adds matches up).
@@ -618,14 +680,17 @@ let roundsFill = null;
 const roundsFailed = new Set(); // demo ids whose round facts could not be read (not retried until restart)
 const movesFailed = new Set(); // same, for the kills' crosshair moves
 const needsMoves = id => !movesFailed.has(id) && !store.readExtra(store.movesFile(id), MOVES_VERSION);
+const metaFailed = new Set(); // same, for the ranks and crosshair codes
+const needsMeta = id => !metaFailed.has(id) && !store.readExtra(store.metaFile(id), META_VERSION);
 function fillRounds(files) {
-  files = files.filter(f => !roundsFailed.has(store.idOf(f)) || needsMoves(store.idOf(f)));
+  files = files.filter(f => !roundsFailed.has(store.idOf(f)) || needsMoves(store.idOf(f)) || needsMeta(store.idOf(f)));
   if (roundsFill || !files.length) return;
   let added = 0;
   roundsFill = (async () => {
     for (const f of files) {
       if (!roundsFailed.has(store.idOf(f))) try { await demoRounds(f); added++; } catch (e) { roundsFailed.add(store.idOf(f)); log('rounds failed', path.basename(f), e.message); }
       try { if (needsMoves(store.idOf(f))) { await demoMoves(f); added++; } } catch (e) { movesFailed.add(store.idOf(f)); log('moves failed', path.basename(f), e.message); }
+      try { if (needsMeta(store.idOf(f))) { await demoMeta(f); added++; } } catch (e) { metaFailed.add(store.idOf(f)); log('meta failed', path.basename(f), e.message); }
     }
   })().finally(() => { roundsFill = null; if (added) send('profile:changed', {}); });
 }
@@ -1196,8 +1261,8 @@ function registerIpc() {
       if (aim === undefined) aimMissing++;
       const deaths = deathsOf(d.id, me);
       if (deaths === undefined && !roundsFailed.has(d.id) && !noRounds.includes(d.path)) noRounds.push(d.path);
-      if (needsMoves(d.id) && !noRounds.includes(d.path)) noRounds.push(d.path);
-      matches.push({ id: d.id, path: d.path, date: d.date, customName: d.customName, ...sum, positions: positions || null, aim: aim || null, review: deathCounts(deaths) });
+      if ((needsMoves(d.id) || needsMeta(d.id)) && !noRounds.includes(d.path)) noRounds.push(d.path);
+      matches.push({ id: d.id, path: d.path, date: d.date, customName: d.customName, ...sum, positions: positions || null, aim: aim || null, review: deathCounts(deaths), meta: metaOf(d.id, me) });
     }
     fillRounds(noRounds);
     return { steamid: me, mine, name: matches[0]?.name || (mine && env.steamUser?.name) || '', matches, aimMissing, aimBatch: aimBatchStatus(), positionsPending: noRounds.length };
@@ -1317,6 +1382,20 @@ function registerIpc() {
       if (v) matches.push({ id: d.id, date: d.date, ...v });
     }
     return { matches, pending };
+  });
+  // Compare page benchmarks: the reference estimates per rank (src/data/benchmarks.json) and the HLTV
+  // stats saved by the last "Update from HLTV".
+  handle('bench:get', () => ({ ref: JSON.parse(fs.readFileSync(path.join(__dirname, 'data', 'benchmarks.json'), 'utf8')), hltv: hltv.get(), hltvRunning: !!hltv.running }));
+  handle('replay3d:status', map => replay3d.status(map));
+  handle('replay3d:open', opts => replay3d.open(opts));
+  handle('replay3d:build', () => replay3d.build(line => send('replay3d:progress', line)));
+  handle('hltv:refresh', () => hltv.refresh({ log: (...a) => log(...a), onProgress: p => send('hltv:progress', p) }));
+  // FACEIT level and Elo: the signed-in account, else the nickname typed on the profile card.
+  handle('faceit:player', async nickname => {
+    if (typeof nickname === 'string') settings.update({ faceit: { lookup: nickname.trim().slice(0, 40) } });
+    const name = s().faceit.lookup || s().faceit.nickname;
+    if (!name) return { nickname: '', player: null };
+    return { nickname: name, player: await faceitLib.player(name) };
   });
   handle('aim:batch', (action, steamid) => {
     if (action === 'start' && !aimBatch) runAimBatch(steamid).catch(e => log('aim batch failed', e.message));
@@ -2226,6 +2305,8 @@ app.whenReady().then(() => {
   parserThreads(settings.get().lowEnd);
   store = new DemoStore(app.getPath('userData'), DATA_VERSION, parserBuild());
   utility = new UtilityStore(app.getPath('userData'));
+  hltv = new Hltv(path.join(app.getPath('userData'), 'hltv.json'));
+  replay3d = new Replay3d({ root: path.join(__dirname, '..'), resources: app.isPackaged ? process.resourcesPath : null, log });
   avatars = new AvatarStore(app.getPath('userData'), { fetch: net.fetch, steamPath: () => env?.steamPath, onUpdate: v => send('avatars:update', v), log });
   // The inventory request carries the Steam Community sign-in (Downloads tab), so a private inventory of your own still works.
   inventory = new InventoryStore(app.getPath('userData'), {

@@ -28,7 +28,7 @@ const DEFAULTS = {
   montage: { fade: 0.25 },
   videoSize: { clip: 0, montage: 0, minHeight: 360, minFps: 30 }, // target size in MB picked before recording / building a montage, 0 = best quality; minHeight/minFps = lowest resolution height / fps the size fitter may drop to
   downloads: { auto: true, intervalMin: 30 },
-  faceit: { playerId: '', nickname: '' }, // the FACEIT account signed in through the Downloads page
+  faceit: { playerId: '', nickname: '', lookup: '' }, // the FACEIT account signed in through the Downloads page; lookup: a nickname typed on the profile card
   uiScale: 0,                // 0 = automatic (bigger on 1440p and up), else a zoom factor like 1.1
   overviewLayout: null,      // null = default; customized module/stat order, visibility and spacing
   theme: 'demolab',          // a THEMES id from app.js, or 'custom'

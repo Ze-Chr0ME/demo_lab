@@ -797,7 +797,7 @@ function renderDetail() {
   );
 }
 
-const MATCH_TABS = [['scoreboard', 'Scoreboard'], ['duels', 'Duels'], ['economy', 'Economy'], ['deaths', 'Deaths'], ['aim', 'Aim'], ['weapons', 'Weapons'], ['heatmap', 'Heatmap'], ['radar', '2D Replay'], ['integrity', 'Integrity'], ['highlights', 'Highlights & clips']];
+const MATCH_TABS = [['scoreboard', 'Scoreboard'], ['duels', 'Duels'], ['economy', 'Economy'], ['deaths', 'Deaths'], ['aim', 'Aim'], ['weapons', 'Weapons'], ['heatmap', 'Heatmap'], ['radar', 'Replay'], ['integrity', 'Integrity'], ['highlights', 'Highlights & clips']];
 state.tab = 'scoreboard';
 
 function highlightsView(a) {
@@ -1120,6 +1120,7 @@ function integrityMoments(p) {
 // Opens the 2D replay at a tick, viewing the match as that player.
 function showInReplay(steamid, tick) {
   state.radar.jump = tick;
+  state.radar.mode = '2d'; // these buttons say "2D replay"
   if (state.analysis?.player?.steamid !== steamid) openDemo(state.demo, steamid, 'radar');
   else { state.tab = 'radar'; renderDetail(); }
 }
@@ -1522,6 +1523,8 @@ const isGun = w => !!w && !/grenade|inferno|molotov|flashbang|decoy|knife|bayone
 state.radar = {
   data: null, loading: null, round: 1, tick: 0, playing: false, speed: 2, floor: 'upper', room: 'auto', raf: 0, view: newView(),
   nade: null, hover: null, paths: false, shots: true, list: 'kills',
+  // 2D (radar, in the page) or 3D (the native viewer in replay/, launched at the moment shown here).
+  mode: localStorage.getItem('replayMode') === '3d' ? '3d' : '2d', pov3d: null, r3: null,
 };
 
 function replayData() {
@@ -1730,10 +1733,12 @@ function radarView() {
     onpointerdown: () => { R.els.dragging = true; addEventListener('pointerup', () => { R.els.dragging = false; }, { once: true }); } });
   const playBtn = h('button', { class: 'icon-btn', title: 'Play / pause (Space)', onclick: () => { R.playing = !R.playing; if (R.tick >= stop) setRadarRound(R.round, true); } });
   const hud = h('div', { class: 'radar-hud' });
+  const ro = { alive: h('div', { class: 'ro-alive' }), killfeed: h('div', { class: 'ro-feed' }), banner: h('div', { class: 'ro-banner-slot' }) };
+  const overlay = h('div', { class: 'radar-overlay' }, ro.alive, ro.killfeed, ro.banner);
   const card = h('div', { class: 'nade-card-slot' });
   const feed = h('div', { class: 'radar-feed' });
   const teams = h('div', { class: 'radar-teams' });
-  R.els = { canvas, slider, playBtn, hud, card, feed, teams, built: null, hudKey: null };
+  R.els = { canvas, slider, playBtn, hud, card, feed, teams, built: null, hudKey: null, overlay, ...ro, aliveKey: null, feedKey: null, bannerKey: null, feedRows: null };
 
   const rounds = h('div', { class: 'radar-rounds' }, ...data.rounds.map(x => h('button', {
     class: `rr win-${x.winner} ${x.num === R.round ? 'on' : ''}`, title: `Round ${x.num}: ${x.winner} won (${(x.reason || '').replace(/_/g, ' ')})`,
@@ -1791,20 +1796,92 @@ function radarView() {
   canvas.addEventListener('pointerleave', () => { R.hover = null; });
 
   const wrap = zoomable(canvas, R.view, () => {});
-  wrap.append(hud);
+  wrap.append(hud, overlay);
   const listTabs = h('div', { class: 'tabs side-tabs' }, ...[['kills', 'Kills'], ['utility', `Utility (${rr.nades.length})`]].map(([k, l]) =>
     h('button', { class: R.list === k ? 'on' : '', onclick: () => { R.list = k; R.els.built = null; renderSideTabs(); } }, l)));
   const renderSideTabs = () => listTabs.querySelectorAll('button').forEach((b, i) => b.classList.toggle('on', ['kills', 'utility'][i] === R.list));
   renderNadeCard();
   startRadarLoop();
+  const three = R.mode === '3d';
   return [
-    h('div', { class: 'section-head radar-head' }, h('h3', {}, `Round ${R.round}`), h('span', { class: `pill side-${rd.winner}` }, `${rd.winner} win`), rounds),
+    h('div', { class: 'section-head radar-head' }, replayModeSwitch(a.map), h('h3', {}, `Round ${R.round}`), h('span', { class: `pill side-${rd.winner}` }, `${rd.winner} win`), rounds),
     controls,
     options,
-    h('div', { class: 'radar-layout' },
-      h('div', { class: 'radar-main' }, wrap),
+    h('div', { class: `radar-layout ${three ? 'mode-3d' : ''}` },
+      h('div', { class: 'radar-main' }, three ? h('div', { class: 'r3d-stage' }, h('div', { class: 'r3d-preview' }, wrap), replay3dPanel(data, a)) : wrap),
       h('div', { class: 'radar-side' }, card, teams, h('div', { class: 'radar-list' }, listTabs, feed))),
   ];
+}
+
+const ICON_2D = '<path d="M3.5 6.5 9 4.5l6 2 5.5-2v13l-5.5 2-6-2-5.5 2z M9 4.5v13 M15 6.5v13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>';
+const ICON_3D = '<path d="M12 2.8 20 7.3v9.4L12 21.2l-8-4.5V7.3z M12 12l8-4.7 M12 12v9.2 M12 12 4 7.3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>';
+
+// 2D or 3D: the radar drawn here, or the match on the real map in the native viewer (Dust II for now).
+function replayModeSwitch(map) {
+  const R = state.radar;
+  const opts = [['2d', '2D', 'Radar', ICON_2D], ['3d', '3D', map === 'de_dust2' ? 'Real map' : 'Dust II only', ICON_3D]];
+  return h('div', { class: 'replay-mode', role: 'group', 'aria-label': 'Replay view' }, ...opts.map(([k, label, sub, ic]) =>
+    h('button', { type: 'button', class: `rm-opt rm-${k} ${R.mode === k ? 'on' : ''}`, 'aria-pressed': String(R.mode === k),
+      title: k === '3d' ? 'Watch this moment in 3D: the real map with its textures and lighting, through a player\'s eyes or a free camera' : 'The 2D radar replay',
+      onclick: () => { if (R.mode === k) return; R.mode = k; localStorage.setItem('replayMode', k); renderDetail(); } },
+    h('span', { class: 'rm-ico' }, icon(ic)), h('span', { class: 'rm-text' }, h('b', {}, label), h('small', {}, sub)))));
+}
+
+// The 3D side of the Replay tab: what the viewer will open on (round, moment, point of view, all following
+// the replay controls above) and the button that starts it. The live radar beside it is for finding the moment.
+function replay3dPanel(data, a) {
+  const R = state.radar, d = state.demo, map = a.map;
+  const pov = R.pov3d && data.pidx.has(R.pov3d) ? R.pov3d : data.pidx.has(a.player?.steamid) ? a.player.steamid : data.track.header.players[0];
+  const when = h('b', { class: 'r3d-when' });
+  R.els.r3dWhen = when;
+  const team = id => { const s = playerAt(data, data.pidx.get(id), radarRound().freezeEndTick); return s ? (s.ct ? 'CT' : 'T') : ''; };
+  const people = data.track.header.players.map(id => [id, data.names[id] || id, team(id)]).sort((x, y) => x[2].localeCompare(y[2]) || x[1].localeCompare(y[1]));
+  const povPick = select(pov, people.map(([id, name, side]) => [id, `${side ? side + ' · ' : ''}${name}`]), v => { R.pov3d = v; }, { title: 'Whose eyes the 3D replay opens in', seg: false, icon: v => avatar(data.names[v] || String(v), v, 'xs') });
+  const body = h('div', { class: 'r3d-body' });
+  const fact = (label, value) => h('div', { class: 'r3d-fact' }, h('small', {}, label), value);
+  const KEYS = [['Space', 'play / pause'], ['Tab', 'next player'], ['F', 'free camera'], ['H', 'cinema'], ['F11', 'fullscreen']];
+  const st = R.r3?.map === map ? R.r3.status : null;
+  if (!st && R.r3?.loading !== map) {
+    R.r3 = { map, loading: map, status: null };
+    api.replay3dStatus(map).then(v => { R.r3 = { map, status: v }; }).catch(e => { R.r3 = { map, status: { error: e.message } }; })
+      .finally(() => { if (state.tab === 'radar' && R.mode === '3d' && body.isConnected) body.replaceWith(replay3dPanel(data, a).querySelector('.r3d-body')); });
+  }
+  const dem = /\.dem$/i.test(d.path || '');
+  let action, note = null;
+  if (!st) action = h('button', { class: 'btn primary r3d-go', disabled: true }, spinner(14), 'Checking the 3D viewer…');
+  else if (st.error) { action = null; note = st.error; }
+  else if (!st.supported) {
+    action = h('button', { class: 'btn r3d-go', onclick: () => { R.mode = '2d'; localStorage.setItem('replayMode', '2d'); renderDetail(); } }, icon(ICON_2D), 'Watch in 2D');
+    note = `The 3D replay builds the map from CS2's own files and covers Dust II for now. ${mapName(map)} plays in 2D.`;
+  } else if (!st.ready) {
+    if (st.buildable) {
+      const line = h('span', { class: 'r3d-progress' }, st.building ? 'Building…' : 'About 2–5 minutes the first time, at low priority.');
+      const btn = h('button', { class: 'btn primary r3d-go', disabled: st.building, onclick: async () => {
+        btn.disabled = true; btn.replaceChildren(spinner(14), 'Building the 3D viewer…');
+        const off = api.onReplay3dProgress(l => { const m = /^(Compiling|Finished|Downloaded|Downloading)\b.*/.exec(l); if (m) line.textContent = m[0]; });
+        try { await api.replay3dBuild(); toast('The 3D viewer is ready'); }
+        catch (e) { toast(e.message, 'err'); }
+        finally { off?.(); R.r3 = null; renderDetail(); }
+      } }, icon(ICON_3D), 'Build the 3D viewer');
+      action = h('div', { class: 'r3d-build' }, btn, line);
+    } else note = 'The 3D viewer is not part of this install.';
+  } else if (!dem) note = 'The 3D replay reads the match\'s .dem file, and this match has none.';
+  else action = h('button', { class: 'btn primary r3d-go', onclick: async () => {
+    R.playing = false;
+    try {
+      await api.replay3dOpen({ demo: d.path, map, tick: R.tick, steamid: R.pov3d || pov });
+      toast('The 3D replay opens in its own window');
+    } catch (e) { toast(e.message, 'err'); }
+  } }, icon(ICON_3D), st.running ? 'Reopen in 3D here' : 'Open in 3D');
+  body.append(
+    h('div', { class: 'r3d-kicker' }, icon(ICON_3D), '3D replay', h('span', { class: 'r3d-tag' }, 'Native · OpenGL')),
+    h('h3', { class: 'r3d-title' }, st && !st.supported ? `${mapName(map)} in 3D: not yet` : `${mapName(map)}, as you saw it`),
+    h('p', { class: 'r3d-desc' }, 'The real map with its textures and lighting, read from your CS2 install. Watch through a player\'s eyes, recorded aim included, or fly a free camera.'),
+    st && !st.supported ? null : h('div', { class: 'r3d-facts' }, fact('Opens at', when), fact('Point of view', povPick)),
+    h('div', { class: 'r3d-actions' }, action, note ? h('p', { class: 'r3d-note' }, note) : null),
+    st && !st.supported ? null : h('div', { class: 'r3d-keys' }, ...KEYS.map(([k, what]) => h('span', {}, h('kbd', {}, k), what))),
+  );
+  return h('div', { class: 'r3d-panel' }, body);
 }
 
 // The grenade under a canvas position, if any: in flight, its smoke/fire while it lasts, its drawn path or throw spot.
@@ -2070,10 +2147,136 @@ function playerAt(data, p, tick) {
   };
 }
 
+// ---------- 2D replay drawing ----------
+// Effects are timed in demo ticks, so scrubbing shows the same frame as playing; only the idle motion (smoke
+// drifting, flames flickering, pulses) follows the wall clock, so a paused replay still looks alive.
+const TAU = Math.PI * 2;
+const easeOut = k => 1 - (1 - clamp(k, 0, 1)) ** 3;
+const easeBack = k => { k = clamp(k, 0, 1); const c = 1.9; return 1 + (c + 1) * (k - 1) ** 3 + c * (k - 1) ** 2; };
+const rgbOf = hex => { const n = parseInt(hex.slice(1, 7), 16); return [n >> 16, (n >> 8) & 255, n & 255]; };
+const rgba = (hex, a) => `rgba(${rgbOf(hex).join(',')},${clamp(a, 0, 1)})`;
+const TEAM_COLOR = { CT: '#6ea8ff', T: '#e9b949' };
+const DEATH_TICKS = 40, KILL_LINE_TICKS = 56, FEED_TICKS = 6 * 64, PLAYER_TRAIL = 18, TRAIL_STEP = 4;
+// Deterministic random numbers per grenade, so a smoke keeps its shape while scrubbing.
+function seeded(seed) {
+  let s = (Math.imul(seed | 0, 2654435761) >>> 0) || 1;
+  return () => { s ^= s << 13; s >>>= 0; s ^= s >> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; };
+}
+function fillCircle(ctx, x, y, r) { ctx.beginPath(); ctx.arc(x, y, Math.max(0, r), 0, TAU); ctx.fill(); }
+
+// Smoke: blooms out in under a second, a soft cloud of drifting puffs with a team-coloured rim, thins out at the end.
+function drawSmokeCloud(ctx, x, y, r, age, left, team, seed, now) {
+  const grow = easeOut(age / 55), out = clamp(left / 96, 0, 1);
+  const R = r * (0.3 + 0.7 * grow) * (1 + 0.1 * (1 - out));
+  const rand = seeded(seed);
+  ctx.save();
+  ctx.globalAlpha *= 0.25 + 0.75 * out;
+  const base = ctx.createRadialGradient(x, y, R * 0.15, x, y, R * 1.02);
+  base.addColorStop(0, 'rgba(206,212,222,0.9)'); base.addColorStop(0.72, 'rgba(184,191,203,0.78)'); base.addColorStop(1, 'rgba(160,168,182,0)');
+  ctx.fillStyle = base; fillCircle(ctx, x, y, R * 1.02);
+  for (let i = 0; i < 10; i++) {
+    const a = rand() * TAU + now * 0.06 * (rand() - 0.5), d = R * (0.2 + 0.55 * rand()), pr = R * (0.32 + 0.22 * rand());
+    const wob = Math.sin(now * (0.5 + rand()) + i * 1.3) * R * 0.04;
+    const px = x + Math.cos(a) * (d + wob), py = y + Math.sin(a) * (d + wob);
+    const g = ctx.createRadialGradient(px, py, 0, px, py, pr);
+    g.addColorStop(0, 'rgba(240,243,248,0.5)'); g.addColorStop(1, 'rgba(240,243,248,0)');
+    ctx.fillStyle = g; fillCircle(ctx, px, py, pr);
+  }
+  ctx.strokeStyle = rgba(TEAM_COLOR[team] || '#d9dee7', 0.6 * out); ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.arc(x, y, R * 0.98, 0, TAU); ctx.stroke();
+  ctx.restore();
+}
+// Molotov: a glowing pool of flickering flames with embers rising, and a slowly turning dashed edge.
+function drawFire(ctx, x, y, r, age, left, seed, now) {
+  const grow = easeOut(age / 28), out = clamp(left / 40, 0, 1), R = r * (0.35 + 0.65 * grow);
+  const rand = seeded(seed);
+  ctx.save();
+  ctx.globalAlpha *= out;
+  const glow = ctx.createRadialGradient(x, y, 0, x, y, R * 1.2);
+  glow.addColorStop(0, 'rgba(255,130,40,0.42)'); glow.addColorStop(0.7, 'rgba(230,70,20,0.25)'); glow.addColorStop(1, 'rgba(200,40,10,0)');
+  ctx.fillStyle = glow; fillCircle(ctx, x, y, R * 1.2);
+  ctx.globalCompositeOperation = 'lighter';
+  for (let i = 0; i < 16; i++) {
+    const a = rand() * TAU, d = R * Math.sqrt(rand()) * 0.82, fr = R * (0.16 + 0.12 * rand());
+    const flick = 0.65 + 0.35 * Math.sin(now * (7 + 4 * rand()) + i * 1.7);
+    const fx = x + Math.cos(a) * d, fy = y + Math.sin(a) * d;
+    const g = ctx.createRadialGradient(fx, fy, 0, fx, fy, fr * (0.85 + 0.3 * flick));
+    g.addColorStop(0, `rgba(255,236,160,${0.75 * flick})`); g.addColorStop(0.4, `rgba(255,140,40,${0.55 * flick})`); g.addColorStop(1, 'rgba(200,40,10,0)');
+    ctx.fillStyle = g; fillCircle(ctx, fx, fy, fr * 1.15);
+  }
+  for (let i = 0; i < 12; i++) {
+    const a = rand() * TAU, d = R * Math.sqrt(rand()) * 0.8, phase = (now * (0.5 + 0.5 * rand()) + rand()) % 1;
+    ctx.fillStyle = `rgba(255,${180 + 60 * rand() | 0},90,${(1 - phase) * 0.9})`;
+    fillCircle(ctx, x + Math.cos(a) * d + Math.sin(now * 3 + i) * 2, y + Math.sin(a) * d - phase * R * 0.45, 1.6 + 1.2 * (1 - phase));
+  }
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.strokeStyle = 'rgba(255,150,60,0.6)'; ctx.lineWidth = 2; ctx.setLineDash([7, 7]); ctx.lineDashOffset = -now * 14;
+  ctx.beginPath(); ctx.arc(x, y, R, 0, TAU); ctx.stroke(); ctx.setLineDash([]);
+  ctx.restore();
+}
+// Flashbang: a white pop with rays.
+function drawFlashPop(ctx, x, y, age, seed) {
+  const k = clamp(age / BURST_TICKS, 0, 1), e = easeOut(k), rand = seeded(seed);
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  const g = ctx.createRadialGradient(x, y, 0, x, y, 16 + 70 * e);
+  g.addColorStop(0, `rgba(255,255,255,${1 - k})`); g.addColorStop(0.35, `rgba(255,252,210,${0.7 * (1 - k)})`); g.addColorStop(1, 'rgba(255,250,200,0)');
+  ctx.fillStyle = g; fillCircle(ctx, x, y, 16 + 70 * e);
+  ctx.strokeStyle = `rgba(255,255,235,${0.85 * (1 - k)})`; ctx.lineWidth = 2.5;
+  const turn = rand() * TAU;
+  for (let i = 0; i < 10; i++) {
+    const a = turn + i * TAU / 10, r0 = 10 + 18 * e, r1 = r0 + (22 + 30 * rand()) * (0.4 + e);
+    ctx.beginPath(); ctx.moveTo(x + Math.cos(a) * r0, y + Math.sin(a) * r0); ctx.lineTo(x + Math.cos(a) * r1, y + Math.sin(a) * r1); ctx.stroke();
+  }
+  ctx.restore();
+}
+// HE: a fireball, a shockwave to its damage radius and sparks.
+function drawHePop(ctx, x, y, age, blast, seed) {
+  const k = clamp(age / (BURST_TICKS * 1.4), 0, 1), e = easeOut(k), rand = seeded(seed);
+  ctx.save();
+  ctx.strokeStyle = `rgba(255,120,80,${0.8 * (1 - k)})`; ctx.lineWidth = 2 + 6 * (1 - k);
+  ctx.beginPath(); ctx.arc(x, y, 8 + blast * e, 0, TAU); ctx.stroke();
+  ctx.globalCompositeOperation = 'lighter';
+  const fr = 12 + 30 * e;
+  const g = ctx.createRadialGradient(x, y, 0, x, y, fr);
+  g.addColorStop(0, `rgba(255,240,180,${1 - k})`); g.addColorStop(0.45, `rgba(255,120,40,${0.8 * (1 - k)})`); g.addColorStop(1, 'rgba(160,30,10,0)');
+  ctx.fillStyle = g; fillCircle(ctx, x, y, fr);
+  for (let i = 0; i < 14; i++) {
+    const a = rand() * TAU, d = (20 + 70 * rand()) * e;
+    ctx.fillStyle = `rgba(255,${150 + 90 * rand() | 0},80,${1 - k})`;
+    fillCircle(ctx, x + Math.cos(a) * d, y + Math.sin(a) * d, 2.4 * (1 - k) + 0.6);
+  }
+  ctx.restore();
+}
+// A death: a burst in the victim's team colour, then an X that pops in and stays.
+function drawDeath(ctx, x, y, age, team) {
+  const c = TEAM_COLOR[team] || '#ccc';
+  if (age < DEATH_TICKS) {
+    const k = age / DEATH_TICKS, e = easeOut(k);
+    ctx.save();
+    const g = ctx.createRadialGradient(x, y, 0, x, y, 12 + 30 * e);
+    g.addColorStop(0, `rgba(255,70,70,${0.55 * (1 - k)})`); g.addColorStop(1, 'rgba(255,70,70,0)');
+    ctx.fillStyle = g; fillCircle(ctx, x, y, 12 + 30 * e);
+    ctx.strokeStyle = rgba(c, 1 - k); ctx.lineWidth = 1 + 4 * (1 - k);
+    ctx.beginPath(); ctx.arc(x, y, 10 + 34 * e, 0, TAU); ctx.stroke();
+    ctx.restore();
+  }
+  const s = 8 * easeBack(age / 12);
+  ctx.save();
+  ctx.globalAlpha *= age < DEATH_TICKS ? 1 : 0.75;
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = '#0a0e16'; ctx.lineWidth = 7.5;
+  ctx.beginPath(); ctx.moveTo(x - s, y - s); ctx.lineTo(x + s, y + s); ctx.moveTo(x + s, y - s); ctx.lineTo(x - s, y + s); ctx.stroke();
+  ctx.strokeStyle = c; ctx.lineWidth = 4;
+  ctx.stroke();
+  ctx.restore();
+}
+
 function drawRadar() {
   const R = state.radar, data = R.data, info = R.info, els = R.els;
   const ctx = els.canvas.getContext('2d');
   const t = R.tick, tr = data.tickrate, rd = radarRound(), rr = data.per.get(rd.num);
+  const now = performance.now() / 1000;
   const lowerView = R.floor === 'lower';
   const fade = z => info.lowerBelow !== undefined && onLower(info, z) !== lowerView;
   // Markers are drawn in units of u canvas pixels, so their sizes below stay readable at any zoom:
@@ -2082,13 +2285,21 @@ function drawRadar() {
   const u = canvas.width / RADAR_SIZE * Math.min(1.8, 0.8 + 0.2 * v.k);
   const px = (x, y) => { const [cx, cy] = viewPt(canvas, v, ...toPx(info, x, y)); return [cx / u, cy / u]; };
   const units = w => w / info.scale * viewScale(canvas, v) / u;
-  const circle = (x, y, r) => { ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); };
+  const circle = (x, y, r) => { ctx.beginPath(); ctx.arc(x, y, Math.max(0, r), 0, TAU); };
   const bs = bombState(data, rd, t);
   const sel = R.nade != null ? data.nades[R.nade] : null;
 
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
-  if (R.image) { applyView(ctx, canvas, v); ctx.drawImage(R.image, 0, 0, RADAR_SIZE, RADAR_SIZE); }
+  if (R.image) {
+    applyView(ctx, canvas, v);
+    ctx.drawImage(R.image, 0, 0, RADAR_SIZE, RADAR_SIZE);
+    // A soft vignette: the radar picture recedes, the action stands out.
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const vg = ctx.createRadialGradient(canvas.width / 2, canvas.height / 2, canvas.width * 0.35, canvas.width / 2, canvas.height / 2, canvas.width * 0.75);
+    vg.addColorStop(0, 'rgba(6,9,14,0)'); vg.addColorStop(1, 'rgba(6,9,14,0.45)');
+    ctx.fillStyle = vg; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
   ctx.setTransform(u, 0, 0, u, 0, 0);
   ctx.lineCap = 'round'; ctx.lineJoin = 'round';
 
@@ -2096,25 +2307,21 @@ function drawRadar() {
   const gr = rr.grenades;
   for (const g of gr) {
     if (g.expire || g.tick > t) continue;
-    const end = g.type === 'smoke' || g.type === 'molotov'
-      ? (gr.find(x => x.expire && x.type === g.type && x.entity === g.entity && x.tick >= g.tick)?.tick ?? g.tick + (g.type === 'smoke' ? SMOKE_TICKS : MOLOTOV_TICKS))
-      : g.tick + BURST_TICKS;
+    const end = g.type === 'smoke' || g.type === 'molotov' || g.type === 'decoy'
+      ? (gr.find(x => x.expire && x.type === g.type && x.entity === g.entity && x.tick >= g.tick)?.tick ?? g.tick + (g.type === 'smoke' ? SMOKE_TICKS : g.type === 'decoy' ? DECOY_TICKS : MOLOTOV_TICKS))
+      : g.tick + BURST_TICKS * 1.4;
     if (t > end) continue;
     const [x, y] = px(g.pos[0], g.pos[1]);
-    const life = Math.min(1, (t - g.tick) / 12, (end - t) / 24); // grow in, fade out
-    ctx.globalAlpha = (fade(g.pos[2]) ? 0.3 : 1) * Math.max(0, life);
-    if (g.type === 'smoke') {
-      ctx.fillStyle = 'rgba(200,206,216,0.75)'; ctx.strokeStyle = g.team === 'CT' ? '#6ea8ff' : '#e9b949'; ctx.lineWidth = 3;
-      circle(x, y, units(SMOKE_RADIUS)); ctx.fill(); ctx.stroke();
-    } else if (g.type === 'molotov') {
-      ctx.fillStyle = 'rgba(255,110,30,0.45)'; ctx.strokeStyle = 'rgba(255,150,60,0.8)'; ctx.lineWidth = 2;
-      circle(x, y, units(MOLOTOV_RADIUS)); ctx.fill(); ctx.stroke();
-    } else if (g.type === 'flash' || g.type === 'he') {
-      const k = (t - g.tick) / BURST_TICKS;
-      ctx.globalAlpha = fade(g.pos[2]) ? 0.3 : 1;
-      if (g.type === 'flash') { ctx.fillStyle = `rgba(255,255,230,${0.8 * (1 - k)})`; circle(x, y, 10 + 26 * k); ctx.fill(); }
-      ctx.strokeStyle = g.type === 'flash' ? `rgba(255,255,255,${1 - k})` : `rgba(255,80,60,${1 - k})`;
-      ctx.lineWidth = 6; circle(x, y, 8 + k * (g.type === 'he' ? units(350) : 34)); ctx.stroke();
+    const age = t - g.tick, left = end - t, seed = g.entity || g.tick;
+    ctx.globalAlpha = fade(g.pos[2]) ? 0.3 : 1;
+    if (g.type === 'smoke') drawSmokeCloud(ctx, x, y, units(SMOKE_RADIUS), age, left, g.team, seed, now);
+    else if (g.type === 'molotov') drawFire(ctx, x, y, units(MOLOTOV_RADIUS), age, left, seed, now);
+    else if (g.type === 'flash') { if (age <= BURST_TICKS) drawFlashPop(ctx, x, y, age, seed); }
+    else if (g.type === 'he') drawHePop(ctx, x, y, age, units(350), seed);
+    else if (g.type === 'decoy') {
+      const k = (now * 1.6) % 1;
+      ctx.strokeStyle = `rgba(190,200,215,${0.7 * (1 - k)})`; ctx.lineWidth = 2; circle(x, y, 6 + 22 * k); ctx.stroke();
+      ctx.fillStyle = '#9aa6b5'; circle(x, y, 4); ctx.fill();
     }
   }
   ctx.globalAlpha = 1;
@@ -2136,9 +2343,9 @@ function drawRadar() {
     const after = t - n.t1;
     if (!R.paths && after > TRAIL_TICKS) continue;
     const hover = R.hover === n.i;
-    ctx.globalAlpha = (fade(n.land[3]) ? 0.3 : 1) * (hover ? 1 : after <= 0 ? 0.85 : R.paths ? 0.5 : 0.85 * (1 - after / TRAIL_TICKS));
-    ctx.strokeStyle = NADE_COLOR[n.type]; ctx.lineWidth = hover ? 4 : 2.5;
-    pathTo(n, Math.min(t, n.t1)); ctx.stroke();
+    ctx.globalAlpha = (fade(n.land[3]) ? 0.3 : 1) * (hover ? 1 : after <= 0 ? 0.55 : R.paths ? 0.45 : 0.55 * (1 - after / TRAIL_TICKS));
+    ctx.strokeStyle = NADE_COLOR[n.type]; ctx.lineWidth = hover ? 4 : 2; ctx.setLineDash([3, 6]);
+    pathTo(n, Math.min(t, n.t1)); ctx.stroke(); ctx.setLineDash([]);
     if (R.paths && n.throw && after > 0) {
       const [x, y] = px(n.throw.pos[0], n.throw.pos[1]);
       ctx.lineWidth = 2; circle(x, y, 5); ctx.stroke();
@@ -2147,15 +2354,17 @@ function drawRadar() {
   if (sel) {
     const c = NADE_COLOR[sel.type];
     ctx.globalAlpha = 1; ctx.strokeStyle = c; ctx.shadowColor = c; ctx.shadowBlur = 12;
-    ctx.lineWidth = 4; ctx.setLineDash([2, 9]);
+    ctx.lineWidth = 4; ctx.setLineDash([2, 9]); ctx.lineDashOffset = -now * 30;
     pathTo(sel, sel.t1); ctx.stroke();
-    ctx.setLineDash([]);
+    ctx.setLineDash([]); ctx.lineDashOffset = 0;
     if (t > sel.t0) { ctx.lineWidth = 5; pathTo(sel, Math.min(t, sel.t1)); ctx.stroke(); }
     ctx.shadowBlur = 0;
     ctx.fillStyle = c;
     for (const b of sel.bounces) { const [x, y] = px(b[1], b[2]); circle(x, y, 5); ctx.fill(); }
-    // Landing spot
+    // Landing spot, with a slow ping
     const [lx, ly] = px(sel.land[1], sel.land[2]);
+    const pk = (now * 0.8) % 1;
+    ctx.strokeStyle = rgba(c, 0.7 * (1 - pk)); ctx.lineWidth = 2; circle(lx, ly, 9 + 22 * pk); ctx.stroke();
     ctx.strokeStyle = '#0a0e16'; ctx.lineWidth = 3; circle(lx, ly, 9); ctx.fill(); ctx.stroke();
     // Throw spot with the direction they aimed
     if (sel.throw) {
@@ -2172,10 +2381,10 @@ function drawRadar() {
   }
   ctx.globalAlpha = 1;
 
-  // Bomb: dropped, planted with its countdown ring, explosion
+  // Bomb: dropped, planted with its countdown ring and a radar ping that beeps faster near the end, explosion
   if (bs.dropped && !bs.planted) {
     const [x, y] = px(bs.dropped[0], bs.dropped[1]);
-    const pulse = (Math.sin(t / 10) + 1) / 2;
+    const pulse = (Math.sin(now * 4) + 1) / 2;
     ctx.globalAlpha = fade(bs.dropped[2]) ? 0.3 : 1;
     ctx.strokeStyle = `rgba(255,77,77,${0.3 + 0.5 * pulse})`; ctx.lineWidth = 3; circle(x, y, 13 + 4 * pulse); ctx.stroke();
     bombIcon(ctx, x, y, 1);
@@ -2187,29 +2396,34 @@ function drawRadar() {
     ctx.globalAlpha = fade(planted.pos[2]) ? 0.4 : 1;
     if (!ended) {
       const left = clamp((bs.explodeAt - t) / bs.c4, 0, 1);
-      const pulse = (Math.sin(t / (3 + 9 * left)) + 1) / 2; // beeps faster near the end
-      ctx.fillStyle = `rgba(255,77,77,${0.15 + 0.3 * pulse})`; circle(x, y, 30); ctx.fill();
+      const period = (0.18 + 0.82 * left) * tr; // CS2's beeps speed up as the timer runs out
+      const ph = ((t - planted.tick) % period) / period;
+      ctx.strokeStyle = `rgba(255,77,77,${0.8 * (1 - ph)})`; ctx.lineWidth = 3; circle(x, y, 18 + 46 * easeOut(ph)); ctx.stroke();
+      ctx.fillStyle = `rgba(255,77,77,${0.12 + 0.3 * (1 - ph)})`; circle(x, y, 30); ctx.fill();
       ctx.strokeStyle = '#ffffff22'; ctx.lineWidth = 5; circle(x, y, 26); ctx.stroke();
-      ctx.strokeStyle = left < 0.25 ? '#ff4d4d' : '#ff8a5c'; ctx.beginPath(); ctx.arc(x, y, 26, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * left); ctx.stroke();
+      ctx.strokeStyle = left < 0.25 ? '#ff4d4d' : '#ff8a5c'; ctx.beginPath(); ctx.arc(x, y, 26, -Math.PI / 2, -Math.PI / 2 + TAU * left); ctx.stroke();
     }
     if (ended?.type === 'exploded' && t - ended.tick < EXPLOSION_TICKS) {
       const k = (t - ended.tick) / EXPLOSION_TICKS;
-      const g = ctx.createRadialGradient(x, y, 0, x, y, units(300 + 900 * k));
+      const g = ctx.createRadialGradient(x, y, 0, x, y, units(300 + 900 * easeOut(k)));
       g.addColorStop(0, `rgba(255,220,120,${0.9 * (1 - k)})`); g.addColorStop(0.5, `rgba(255,90,40,${0.6 * (1 - k)})`); g.addColorStop(1, 'rgba(255,60,30,0)');
-      ctx.fillStyle = g; circle(x, y, units(300 + 900 * k)); ctx.fill();
+      ctx.fillStyle = g; circle(x, y, units(300 + 900 * easeOut(k))); ctx.fill();
+      ctx.strokeStyle = `rgba(255,200,140,${1 - k})`; ctx.lineWidth = 6 * (1 - k) + 1; circle(x, y, units(200 + 1400 * easeOut(k))); ctx.stroke();
+    }
+    if (ended?.type === 'defused' && t - ended.tick < 64) {
+      const k = (t - ended.tick) / 64;
+      ctx.strokeStyle = `rgba(110,168,255,${1 - k})`; ctx.lineWidth = 4; circle(x, y, 20 + 50 * easeOut(k)); ctx.stroke();
     }
     if (ended?.type !== 'exploded' || t - ended.tick < 8) bombIcon(ctx, x, y, 1.2, ended?.type === 'defused' ? '#6ea8ff' : '#ff4d4d');
   }
   ctx.globalAlpha = 1;
 
   // Deaths so far this round
-  ctx.lineWidth = 4;
   for (const k of rr.kills) {
     if (k.tick > t || !k.victimPos) continue;
     const [x, y] = px(k.victimPos[0], k.victimPos[1]);
-    ctx.globalAlpha = fade(k.victimPos[2]) ? 0.25 : 0.8;
-    ctx.strokeStyle = k.victimTeam === 'CT' ? '#6ea8ff' : '#e9b949';
-    ctx.beginPath(); ctx.moveTo(x - 9, y - 9); ctx.lineTo(x + 9, y + 9); ctx.moveTo(x + 9, y - 9); ctx.lineTo(x - 9, y + 9); ctx.stroke();
+    ctx.globalAlpha = fade(k.victimPos[2]) ? 0.25 : 1;
+    drawDeath(ctx, x, y, t - k.tick, k.victimTeam);
   }
   ctx.globalAlpha = 1;
 
@@ -2228,6 +2442,7 @@ function drawRadar() {
         const [x1, y1] = px(s.hit.x, s.hit.y);
         ctx.strokeStyle = `rgba(255,96,80,${k})`; ctx.lineWidth = 3;
         ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+        ctx.fillStyle = `rgba(255,140,120,${k})`; circle(x1, y1, 4 + 6 * (1 - k)); ctx.fill();
       } else {
         const a = s.yaw * Math.PI / 180;
         const [x1, y1] = px(s.x + Math.cos(a) * TRACER_LEN, s.y + Math.sin(a) * TRACER_LEN);
@@ -2236,73 +2451,134 @@ function drawRadar() {
         ctx.strokeStyle = g; ctx.lineWidth = 2;
         ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
       }
-      if (age < 4) { ctx.fillStyle = `rgba(255,214,110,${1 - age / 4})`; circle(x0, y0, 15); ctx.fill(); }
+      if (age < 4) { // muzzle flash
+        const a = -s.yaw * Math.PI / 180, f = 1 - age / 4;
+        ctx.fillStyle = `rgba(255,214,110,${f})`; circle(x0 + Math.cos(a) * 12, y0 + Math.sin(a) * 12, 7 * f + 3); ctx.fill();
+      }
     }
     ctx.globalAlpha = 1;
   }
 
-  // Players
+  // Kill lines: killer to victim, flashing in the killer's colour for a moment.
+  for (const k of rr.kills) {
+    const age = t - k.tick;
+    if (age < 0 || age > KILL_LINE_TICKS || !k.attackerPos || !k.victimPos || k.attacker === k.victim) continue;
+    const kk = age / KILL_LINE_TICKS;
+    const [x0, y0] = px(k.attackerPos[0], k.attackerPos[1]), [x1, y1] = px(k.victimPos[0], k.victimPos[1]);
+    const c = TEAM_COLOR[k.attackerTeam] || '#fff';
+    ctx.globalAlpha = fade(k.victimPos[2]) ? 0.3 : 1;
+    const g = ctx.createLinearGradient(x0, y0, x1, y1);
+    g.addColorStop(0, rgba(c, 0.15 * (1 - kk))); g.addColorStop(1, rgba(k.headshot ? '#ff5d5d' : c, 0.95 * (1 - kk)));
+    ctx.strokeStyle = g; ctx.lineWidth = 3.5 * (1 - kk) + 1; ctx.setLineDash([10, 6]); ctx.lineDashOffset = -age * 1.5;
+    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke(); ctx.setLineDash([]);
+  }
+  ctx.globalAlpha = 1;
+
+  // Players: a short motion trail, a view cone, the token with a health ring, the point-of-view player haloed.
   const pov = state.analysis?.player?.steamid;
-  const players = data.track.header.players.map((id, i) => ({ id, name: data.names[id] || id, s: playerAt(data, i, t) })).filter(p => p.s);
+  const players = data.track.header.players.map((id, i) => ({ id, i, name: data.names[id] || id, s: playerAt(data, i, t) })).filter(p => p.s);
   const blind = new Map();
   for (const b of rr.blinds) if (b.tick <= t && t < b.end) blind.set(b.victim, Math.max(blind.get(b.victim) || 0, (b.end - t) / (b.end - b.tick)));
   ctx.textAlign = 'center';
   const labels = [];
   for (const p of players) {
     if (!p.s.alive) continue;
-    const [x, y] = px(p.s.x, p.s.y);
     const color = p.s.ct ? '#6ea8ff' : '#e9b949';
     ctx.globalAlpha = fade(p.s.z) ? 0.3 : 1;
+    let prev = px(p.s.x, p.s.y);
+    for (let j = 1; j <= PLAYER_TRAIL; j++) {
+      const q = playerAt(data, p.i, t - j * TRAIL_STEP);
+      if (!q?.alive || Math.hypot(q.x - p.s.x, q.y - p.s.y) > 900) break;
+      const cur = px(q.x, q.y), f = 1 - j / PLAYER_TRAIL;
+      ctx.strokeStyle = rgba(color, 0.4 * f); ctx.lineWidth = 1 + 5 * f;
+      ctx.beginPath(); ctx.moveTo(...prev); ctx.lineTo(...cur); ctx.stroke();
+      prev = cur;
+    }
+  }
+  for (const p of players) {
+    if (!p.s.alive) continue;
+    const [x, y] = px(p.s.x, p.s.y);
+    const color = p.s.ct ? '#6ea8ff' : '#e9b949';
+    const alpha = fade(p.s.z) ? 0.3 : 1;
+    ctx.globalAlpha = alpha;
+    const a = -p.s.yaw * Math.PI / 180;
+    const cone = ctx.createRadialGradient(x, y, 8, x, y, 78);
+    cone.addColorStop(0, rgba(color, 0.42)); cone.addColorStop(1, rgba(color, 0));
+    ctx.fillStyle = cone; ctx.beginPath(); ctx.moveTo(x, y); ctx.arc(x, y, 78, a - 0.62, a + 0.62); ctx.closePath(); ctx.fill();
     const fl = blind.get(p.id);
     if (fl) {
-      const g = ctx.createRadialGradient(x, y, 6, x, y, 30);
+      const g = ctx.createRadialGradient(x, y, 6, x, y, 34);
       g.addColorStop(0, `rgba(255,255,255,${0.95 * fl})`); g.addColorStop(1, 'rgba(255,255,255,0)');
-      ctx.fillStyle = g; circle(x, y, 30); ctx.fill();
+      ctx.fillStyle = g; circle(x, y, 34); ctx.fill();
     }
-    const a = -p.s.yaw * Math.PI / 180;
-    ctx.strokeStyle = color; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + Math.cos(a) * 30, y + Math.sin(a) * 30); ctx.stroke();
-    ctx.fillStyle = color; circle(x, y, 11); ctx.fill();
-    if (fl) { ctx.fillStyle = `rgba(255,255,255,${0.8 * fl})`; ctx.fill(); }
-    ctx.lineWidth = p.id === pov ? 4 : 2; ctx.strokeStyle = p.id === pov ? '#fff' : '#0a0e16';
-    ctx.stroke();
+    if (p.id === pov) {
+      const pk = (now * 1.2) % 1;
+      ctx.strokeStyle = `rgba(255,255,255,${0.55 * (1 - pk)})`; ctx.lineWidth = 2; circle(x, y, 16 + 14 * pk); ctx.stroke();
+    }
+    // Token: shaded disc, a notch where they look, a health ring around it.
+    ctx.shadowColor = '#000a'; ctx.shadowBlur = 8;
+    const body = ctx.createRadialGradient(x - 3, y - 4, 1, x, y, 12);
+    body.addColorStop(0, rgba(color, 1)); body.addColorStop(1, `rgba(${rgbOf(color).map(c => c * 0.6 | 0).join(',')},1)`);
+    ctx.fillStyle = body; circle(x, y, 11); ctx.fill();
+    ctx.shadowBlur = 0;
+    if (fl) { ctx.fillStyle = `rgba(255,255,255,${0.8 * fl})`; circle(x, y, 11); ctx.fill(); }
+    ctx.lineWidth = p.id === pov ? 3 : 2; ctx.strokeStyle = p.id === pov ? '#fff' : '#0a0e16'; circle(x, y, 11); ctx.stroke();
+    ctx.fillStyle = p.id === pov ? '#fff' : '#0a0e16';
+    ctx.beginPath(); ctx.moveTo(x + Math.cos(a) * 19, y + Math.sin(a) * 19);
+    ctx.lineTo(x + Math.cos(a + 0.5) * 11, y + Math.sin(a + 0.5) * 11); ctx.lineTo(x + Math.cos(a - 0.5) * 11, y + Math.sin(a - 0.5) * 11); ctx.fill();
+    const hp = clamp(p.s.hp / 100, 0, 1);
+    ctx.strokeStyle = '#0a0e16bb'; ctx.lineWidth = 4; circle(x, y, 15); ctx.stroke();
+    const low = hp <= 0.25 && (Math.sin(now * 8) > 0);
+    ctx.strokeStyle = hp > 0.6 ? '#45d483' : hp > 0.3 ? '#f5c344' : low ? '#ff9aa8' : '#ff4d63'; ctx.lineWidth = 2.6;
+    ctx.beginPath(); ctx.arc(x, y, 15, -Math.PI / 2, -Math.PI / 2 + TAU * hp); ctx.stroke();
     // Plant / defuse progress around the player
     const act = bs.planting?.player === p.id ? [bs.planting.frac, '#ff4d4d'] : bs.defusing?.player === p.id ? [bs.defusing.frac, '#6ea8ff'] : null;
     if (act) {
-      ctx.strokeStyle = '#0a0e16aa'; ctx.lineWidth = 6; circle(x, y, 19); ctx.stroke();
+      ctx.strokeStyle = '#0a0e16aa'; ctx.lineWidth = 6; circle(x, y, 22); ctx.stroke();
       ctx.strokeStyle = act[1]; ctx.lineWidth = 4;
-      ctx.beginPath(); ctx.arc(x, y, 19, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * clamp(act[0], 0, 1)); ctx.stroke();
+      ctx.beginPath(); ctx.arc(x, y, 22, -Math.PI / 2, -Math.PI / 2 + TAU * clamp(act[0], 0, 1)); ctx.stroke();
     }
-    if (bs.carrier === p.id) bombIcon(ctx, x + 13, y + 11, 0.75);
+    if (bs.carrier === p.id) bombIcon(ctx, x + 14, y + 12, 0.75);
     ctx.font = '600 20px "Segoe UI", sans-serif';
     const label = p.name.length > 14 ? p.name.slice(0, 13) + '…' : p.name;
-    labels.push({ x, y, label, w: ctx.measureText(label).width + 10, color: p.id === pov ? '#fff' : color, alpha: ctx.globalAlpha, pov: p.id === pov });
+    labels.push({ x, y, label, w: ctx.measureText(label).width + 10, color: p.id === pov ? '#fff' : color, alpha, pov: p.id === pov });
   }
   // Name tags go on after every marker: players standing together (spawn, a stack) get their tags
   // stacked upward with a thin leader line instead of printed on top of each other.
   ctx.font = '600 20px "Segoe UI", sans-serif';
   const placed = [];
   for (const l of labels.sort((a, b) => b.pov - a.pov || b.y - a.y)) {
-    let top = l.y - 42;
+    let top = l.y - 46;
     for (let i = 0; i < 6 && placed.some(r => l.x - l.w / 2 < r.x + r.w && l.x + l.w / 2 > r.x && top < r.y + 24 && top + 24 > r.y); i++) top -= 26;
     placed.push({ x: l.x - l.w / 2, y: top, w: l.w });
     ctx.globalAlpha = l.alpha;
-    if (top < l.y - 42) { ctx.strokeStyle = '#0a0e16aa'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(l.x, l.y - 12); ctx.lineTo(l.x, top + 24); ctx.stroke(); }
-    ctx.fillStyle = '#0a0e16cc'; ctx.fillRect(l.x - l.w / 2, top, l.w, 24);
+    if (top < l.y - 46) { ctx.strokeStyle = '#0a0e16aa'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(l.x, l.y - 16); ctx.lineTo(l.x, top + 24); ctx.stroke(); }
+    ctx.fillStyle = '#0a0e16cc'; ctx.beginPath(); ctx.roundRect(l.x - l.w / 2, top, l.w, 24, 5); ctx.fill();
     ctx.fillStyle = l.color; ctx.fillText(l.label, l.x, top + 19);
   }
   ctx.globalAlpha = 1;
 
-  // Grenades in the air, on top of everything
+  // Grenades in the air, on top of everything: lifted by their height over a ground shadow, with a glowing tail.
   for (const n of rr.nades) {
     if (n.t0 > t || t > n.t1) continue;
     const [, wx, wy, wz] = nadePos(n, t);
+    const lift = (z => clamp((z - n.pts[0][3] + 40) / 9, 0, 30));
     const [x, y] = px(wx, wy);
+    const c = NADE_COLOR[n.type];
     ctx.globalAlpha = fade(wz) ? 0.35 : 1;
-    // A little bigger the higher it flies above where it was thrown from
-    const r = 6 + clamp((wz - n.pts[0][3]) / 120, 0, 4);
-    ctx.fillStyle = NADE_COLOR[n.type]; ctx.strokeStyle = '#0a0e16'; ctx.lineWidth = 2.5;
-    circle(x, y, r); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = 'rgba(0,0,0,0.4)'; ctx.beginPath(); ctx.ellipse(x, y, 6, 4, 0, 0, TAU); ctx.fill();
+    ctx.beginPath();
+    let first = true;
+    for (let tt = Math.max(n.t0, t - 24); tt <= t; tt += 2) {
+      const q = nadePos(n, tt), [qx, qy] = px(q[1], q[2]), ly = qy - lift(q[3]);
+      first ? ctx.moveTo(qx, ly) : ctx.lineTo(qx, ly); first = false;
+    }
+    ctx.strokeStyle = rgba(c, 0.55); ctx.lineWidth = 4; ctx.stroke();
+    const ly = y - lift(wz);
+    ctx.shadowColor = c; ctx.shadowBlur = 14;
+    ctx.fillStyle = c; ctx.strokeStyle = '#0a0e16'; ctx.lineWidth = 2.5;
+    circle(x, ly, 6.5); ctx.fill(); ctx.stroke();
+    ctx.shadowBlur = 0;
   }
   ctx.globalAlpha = 1;
 
@@ -2315,11 +2591,14 @@ function drawRadar() {
       const age = t - d.tick;
       if (age > DMG_TICKS || /inferno/.test(d.weapon) || !d.dmg) continue;
       const [x, y] = px(d.x, d.y);
+      const pop = age < 8 ? 1 + 0.35 * (1 - age / 8) : 1;
       ctx.globalAlpha = 1 - age / DMG_TICKS;
       const yy = y - 54 - age * 0.35;
       const txt = `-${d.dmg}${d.head ? ' HS' : ''}`;
-      ctx.strokeText(txt, x + 18, yy);
-      ctx.fillStyle = d.head ? '#ff5d5d' : '#ffd0c4'; ctx.fillText(txt, x + 18, yy);
+      ctx.save(); ctx.translate(x + 18, yy); ctx.scale(pop, pop);
+      ctx.strokeText(txt, 0, 0);
+      ctx.fillStyle = d.head ? '#ff5d5d' : '#ffd0c4'; ctx.fillText(txt, 0, 0);
+      ctx.restore();
     }
     ctx.globalAlpha = 1;
   }
@@ -2345,6 +2624,8 @@ function drawRadar() {
     els.playBtn.replaceChildren(icon(R.playing ? '<path d="M7 5h4v14H7zM13 5h4v14h-4z" fill="currentColor"/>' : ICONS.play));
   }
   drawHud(data, rd, t, bs);
+  drawMapOverlay(data, rd, rr, t, players);
+  if (els.r3dWhen) { const when = `Round ${rd.num} · ${clockLabel(data, rd, t)}`; if (els.r3dWhen.textContent !== when) els.r3dWhen.textContent = when; }
   const sig = players.map(p => `${p.s.alive ? p.s.hp : 0}${p.s.weapon}${blind.has(p.id) ? 'f' : ''}`).join() + bs.carrier + !!bs.planting + !!bs.defusing
     + rr.kills.filter(k => k.tick <= t).length + '|' + rr.nades.filter(n => (n.throw?.tick ?? n.t0) <= t).length + R.list + R.nade;
   if (els.built !== sig) {
@@ -2380,6 +2661,64 @@ function drawRadar() {
       h('span', { class: 'rk-w' }, k.weapon, k.headshot ? ' · HS' : '', k.wallbang ? ' · wallbang' : '', k.smoke ? ' · through smoke' : ''),
       h('span', { class: `side-${k.victimTeam}` }, data.names[k.victim] || '?'))) : [h('div', { class: 'muted ru-empty' }, 'No kills this round.')]));
     }
+  }
+}
+
+// Replay kills name the gun as the scoreboard shows it ("AK-47", "Kukri Knife"); the icon wants its code.
+const feedWeaponCode = w => {
+  const name = String(w || '').toLowerCase();
+  return /knife|bayonet|karambit|daggers/.test(name) ? 'knife' : HEAT_WEAPON_NAMES.get(name) || name;
+};
+
+// Over the map (DOM): players alive per side, a CS2-style kill feed of the last seconds, and banners when a
+// round goes live or ends. Rebuilt only when what they show changes; the feed rows fade by themselves.
+function drawMapOverlay(data, rd, rr, t, players) {
+  const els = state.radar.els;
+  if (!els.overlay) return;
+  const alive = side => players.filter(p => p.s.ct === (side === 'CT') && p.s.alive).length;
+  const total = side => players.filter(p => p.s.ct === (side === 'CT')).length;
+  const aliveKey = `${alive('CT')}/${total('CT')}|${alive('T')}/${total('T')}`;
+  if (els.aliveKey !== aliveKey) {
+    els.aliveKey = aliveKey;
+    const pips = side => h('span', { class: 'ro-pips' }, ...Array.from({ length: total(side) }, (_, i) => h('i', { class: i < alive(side) ? 'on' : '' })));
+    els.alive.replaceChildren(
+      h('span', { class: 'ro-side side-CT' }, h('b', {}, alive('CT')), pips('CT')),
+      h('span', { class: 'ro-vs' }, 'vs'),
+      h('span', { class: 'ro-side side-T' }, pips('T'), h('b', {}, alive('T'))));
+  }
+  const recent = rr.kills.filter(k => k.tick <= t && t - k.tick < FEED_TICKS).slice(-5);
+  const feedKey = recent.map(k => k.tick + k.victim).join();
+  if (els.feedKey !== feedKey) {
+    const fresh = new Set(recent.filter(k => !els.feedRows?.has(k.tick + k.victim)).map(k => k.tick + k.victim));
+    els.feedKey = feedKey;
+    const rows = new Map();
+    els.killfeed.replaceChildren(...recent.map(k => {
+      const key = k.tick + k.victim;
+      const parts = typeof killFeedParts === 'function' ? killFeedParts(k) : { before: [], after: [] };
+      const row = els.feedRows?.get(key) || h('div', { class: `ro-kill ${k.attacker === state.analysis?.player?.steamid || k.victim === state.analysis?.player?.steamid ? 'mine' : ''}` },
+        h('span', { class: `side-${k.attackerTeam}` }, data.names[k.attacker] || 'World'), ...parts.before,
+        h('span', { class: 'ro-gun', title: k.weapon || '' }, weaponIcon(feedWeaponCode(k.weapon))), ...parts.after,
+        h('span', { class: `side-${k.victimTeam}` }, data.names[k.victim] || '?'));
+      if (fresh.has(key) && state.radar.playing) row.classList.add('enter');
+      rows.set(key, row);
+      return row;
+    }));
+    els.feedRows = rows;
+  }
+  for (const k of recent) {
+    const row = els.feedRows.get(k.tick + k.victim), left = FEED_TICKS - (t - k.tick);
+    if (row) row.style.opacity = String(clamp(left / 48, 0, 1));
+  }
+  // Banners: the round going live, and who won it.
+  const tr = data.tickrate;
+  const live = t >= rd.freezeEndTick && t - rd.freezeEndTick < 2 * tr;
+  const over = t >= rd.endTick && t - rd.endTick < 4 * tr;
+  const bannerKey = over ? `end${rd.num}` : live ? `live${rd.num}` : '';
+  if (els.bannerKey !== bannerKey) {
+    els.bannerKey = bannerKey;
+    els.banner.replaceChildren(...(over ? [h('div', { class: `ro-banner win-${rd.winner}` }, h('b', {}, `${rd.winner === 'CT' ? 'Counter-Terrorists' : 'Terrorists'} win`),
+      h('small', {}, (rd.reason || '').replace(/_/g, ' ')))]
+      : live ? [h('div', { class: 'ro-banner live' }, h('b', {}, `Round ${rd.num}`), h('small', {}, 'Live'))] : []));
   }
 }
 
@@ -2443,6 +2782,7 @@ function aggregate(list) {
     ratingSum: 0, ratingRounds: 0, fk: 0, fd: 0, side: { T: side(), CT: side() },
     clutch: { 1: [0, 0], 2: [0, 0], 3: [0, 0], 4: [0, 0], 5: [0, 0] }, multi: { 2: 0, 3: 0, 4: 0, 5: 0 },
     trades: 0, utility: 0, flashed: 0, flashAssists: 0, weapons: {}, maps: {}, mates: {}, aim: { reaction: [], ttd: [] },
+    util: null, utilRounds: 0, // grenade totals (UTIL_FIELDS of lib/utilityStats.js) over the matches that have them
   };
   for (const m of list) {
     t[m.result === 'W' ? 'won' : m.result === 'L' ? 'lost' : 'tied']++;
@@ -2450,6 +2790,7 @@ function aggregate(list) {
     t.damage += m.damage; t.kastRounds += m.kastRounds; t.fk += m.firstKills; t.fd += m.firstDeaths;
     t.trades += m.tradeKills; t.utility += m.utilityDamage; t.flashed += m.enemiesFlashed; t.flashAssists += m.flashAssists;
     t.aim.reaction.push(...(m.aim?.reaction || [])); t.aim.ttd.push(...(m.aim?.ttd || []));
+    if (m.util) { t.util ||= m.util.map(() => 0); m.util.forEach((v, i) => { t.util[i] += v; }); t.utilRounds += m.rounds; }
     if (m.rating != null) { t.ratingSum += m.rating * m.rounds; t.ratingRounds += m.rounds; }
     for (const s of ['T', 'CT']) for (const k of ['rounds', 'won', 'fk', 'fd']) t.side[s][k] += m.side?.[s]?.[k] || 0;
     for (const n of [1, 2, 3, 4, 5]) { t.clutch[n][0] += m.clutches.vs?.[n]?.[0] || 0; t.clutch[n][1] += m.clutches.vs?.[n]?.[1] || 0; }

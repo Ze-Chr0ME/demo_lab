@@ -43,6 +43,19 @@ async function me() {
   }
 }
 
+// A player's CS2 level and Elo, from the public profile (no sign-in needed). null when there's no such player.
+async function player(nickname) {
+  if (!nickname) return null;
+  const res = await ses().fetch(`${SITE}/api/users/v1/nicknames/${encodeURIComponent(nickname)}`, { headers: { accept: 'application/json' } });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`FACEIT answered HTTP ${res.status}.`);
+  const u = (await res.json())?.payload;
+  if (!u?.id) return null;
+  const g = u.games?.cs2 || null;
+  return { id: u.id, nickname: u.nickname, avatar: u.avatar || '', country: u.country || '',
+    level: g?.skill_level || 0, elo: g?.faceit_elo || 0, steamid: g?.game_id || '', region: g?.region || '' };
+}
+
 // Opens faceit.com; resolves with the account once FACEIT says you are signed in, or null if you
 // close the window first. Popups stay allowed: FACEIT's login can hand off to Steam / Google there.
 function signIn(log = () => {}) {
@@ -239,4 +252,4 @@ class Faceit {
   }
 }
 
-module.exports = { Faceit, fetchMatches, matchInfo, me, signIn, signOut, unpack, PARTITION };
+module.exports = { Faceit, fetchMatches, matchInfo, me, player, signIn, signOut, unpack, PARTITION };

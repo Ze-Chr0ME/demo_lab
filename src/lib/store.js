@@ -101,10 +101,11 @@ class DemoStore {
     return data;
   }
 
-  write(id, { core, events, rounds, moves }) {
+  write(id, { core, events, rounds, moves, meta }) {
     fs.writeFileSync(path.join(this.dir, `${id}.events.json`), JSON.stringify(events));
     if (rounds) fs.writeFileSync(this.roundsFile(id), JSON.stringify(rounds));
     if (moves) fs.writeFileSync(this.movesFile(id), JSON.stringify(moves));
+    if (meta) fs.writeFileSync(this.metaFile(id), JSON.stringify(meta));
     fs.writeFileSync(path.join(this.dir, `${id}.json`), JSON.stringify(core));
     this.core.set(id, core);
     this.events.delete(id);
@@ -140,6 +141,7 @@ class DemoStore {
   roundsFile(id) { return path.join(this.dir, `${id}.rounds.json`); }
   aimFile(id) { return path.join(this.dir, `${id}.aim.json`); }
   movesFile(id) { return path.join(this.dir, `${id}.moves.json`); }
+  metaFile(id) { return path.join(this.dir, `${id}.meta.json`); }
 
   // A JSON file of one of the extra passes, or null when missing or written by an older version.
   readExtra(file, version) {

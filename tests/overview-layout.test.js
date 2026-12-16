@@ -15,7 +15,7 @@ test('layouts recover unknown, duplicate and missing entries without losing save
     density: 'invalid', histograms: false,
   });
   const auto = { height: null };
-  assert.deepEqual(layout.sections, [{ id: 'duels', hidden: true, span: 6, height: 412 }, { id: 'history', hidden: false, span: 4, ...auto },
+  assert.deepEqual(layout.sections, [{ id: 'player', hidden: false, span: 12, height: null }, { id: 'duels', hidden: true, span: 6, height: 412 }, { id: 'history', hidden: false, span: 4, ...auto },
     { id: 'maps', hidden: false, span: 12, ...auto }, { id: 'performance', hidden: false, span: 12, ...auto },
     { id: 'weapons', hidden: true, span: 12, ...auto }, { id: 'squad', hidden: true, span: 12, ...auto }, { id: 'habits', hidden: true, span: 12, ...auto }]);
   assert.deepEqual(layout.modules.duels.filter(m => !m.hidden).map(m => m.id), ['clutches', 'opening', 'sides', 'multi']);
@@ -63,7 +63,7 @@ function renderer(saved, ovEdit = null) {
     playerMenu: () => 'Player', steamAvatar: () => null, mapName: m => m, fmtNum: n => n,
     customizeOverview() {}, cmpMenu: () => null, PERIODS: [],
     statTile: (tile, list, total, last10, charts) => h('tile', { id: tile.id, charts }),
-    OverviewModules: {},
+    OverviewModules: Object.fromEntries(['ranks', 'utilityRating', 'crosshair', 'party'].map(id => [id, () => h(id)])),
     OverviewEditor: { paused: () => false, bar: () => h('editbar'), chips: () => null, editable: node => node, sortable: node => node, section: (entry, node) => h('editsection', { id: entry.id }, node) },
   };
   for (const name of ['scorePanel', 'trendCard', 'recentCard', 'clutchCard', 'entryCard', 'sidesCard', 'multiCard']) context[name] = () => h(name);
@@ -79,7 +79,7 @@ const descendants = node => typeof node === 'object' ? [node, ...node.children.f
 test('default Overview keeps all modules and the current twelve stats', () => {
   const page = renderer(null), nodes = descendants(page);
   assert.deepEqual(nodes.filter(n => n.tag === 'tile').map(n => n.attrs.id), OverviewLayout.stats.map(s => s.id));
-  assert.equal(nodes.filter(n => /ov-module-/.test(n.attrs.class || '')).length, 8);
+  assert.equal(nodes.filter(n => /ov-module-/.test(n.attrs.class || '')).length, 12);
 });
 
 test('Overview applies section/module order, visibility, stat order, spacing and histogram preference', () => {
@@ -112,7 +112,7 @@ test('section widths put sections side by side on the 12-column grid', () => {
   assert.equal(grid.children[1].attrs.style['--h'], '640px');
   assert.equal(grid.children[0].attrs.style['--h'], null);
   assert.doesNotMatch(grid.attrs.class, /ov-stack/);
-  assert.deepEqual(grid.children.map(slot => [slot.attrs.style['--span'], /ov-full/.test(slot.attrs.class)]), [[6, false], [6, false], [12, true]]);
+  assert.deepEqual(grid.children.map(slot => [slot.attrs.style['--span'], /ov-full/.test(slot.attrs.class)]), [[6, false], [6, false], [12, true], [12, true]]);
 });
 
 test('module sizes normalize and a resized module puts its section on the module grid', () => {
@@ -344,18 +344,18 @@ test('editor stages edits on the page, cancels without writing and saves the dra
   ui.ed.step(draft.sections, 'performance', 1);
   draft.sections.find(s => s.id === 'performance').hidden = true;
   assert.equal(ui.writes, 0);
-  assert.equal(original.sections[0].id, 'performance');
+  assert.equal(original.sections[1].id, 'performance');
   ui.click('Cancel');
   assert.equal(ui.state.ovEdit, null);
   assert.equal(ui.writes, 0);
   ui = editor(original);
   ui.ed.step(ui.state.ovEdit.draft.sections, 'performance', 1);
-  ui.state.ovEdit.draft.sections[1].hidden = true;
+  ui.state.ovEdit.draft.sections[2].hidden = true;
   await ui.ed.save();
   assert.equal(ui.writes, 1);
   assert.equal(ui.state.ovEdit, null);
-  assert.equal(ui.state.settings.overviewLayout.sections[1].id, 'performance');
-  assert.equal(ui.state.settings.overviewLayout.sections[1].hidden, true);
+  assert.equal(ui.state.settings.overviewLayout.sections[2].id, 'performance');
+  assert.equal(ui.state.settings.overviewLayout.sections[2].hidden, true);
 });
 
 test('Hidden tray lists sections only; hidden modules and stats get + chips at their place', () => {
@@ -400,12 +400,12 @@ test('editor saves a reset and keeps failed edits available to retry', async () 
 test('edit mode renders the draft, keeps empty sections editable and replaces the Customize button', () => {
   const draft = OverviewLayout.normalize(null);
   for (const module of draft.modules.history) module.hidden = true;
-  draft.sections[2].hidden = true;
+  draft.sections[3].hidden = true;
   const nodes = descendants(renderer(null, { draft }));
   assert.equal(nodes.some(n => /ov-customize-button/.test(n.attrs.class || '')), false);
   assert.equal(nodes.filter(n => n.tag === 'editbar').length, 1);
-  assert.deepEqual(nodes.filter(n => n.tag === 'editsection').map(n => n.attrs.id), ['performance', 'history']);
-  assert.equal(nodes.filter(n => /ov-module-/.test(n.attrs.class || '')).length, 2);
+  assert.deepEqual(nodes.filter(n => n.tag === 'editsection').map(n => n.attrs.id), ['player', 'performance', 'history']);
+  assert.equal(nodes.filter(n => /ov-module-/.test(n.attrs.class || '')).length, 6);
 });
 
 test('every optional module renders from real-shaped totals, with and without data', () => {

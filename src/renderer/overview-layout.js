@@ -2,6 +2,11 @@
 const OverviewLayout = (() => {
   // Entries marked hidden start in the editor's "+" chips: the default Overview stays as it was.
   const sections = [
+    // first: shown at the top of layouts saved before it existed (other new entries are appended).
+    { id: 'player', label: 'Player card', first: true, modules: [
+      { id: 'ranks', label: 'Ranks' }, { id: 'utilityRating', label: 'Utility rating' },
+      { id: 'crosshair', label: 'Crosshair' }, { id: 'party', label: 'Party size' },
+    ] },
     { id: 'performance', label: 'Performance', modules: [
       { id: 'rating', label: 'Rating & results' }, { id: 'stats', label: 'Stats overview' },
     ] },
@@ -53,7 +58,12 @@ const OverviewLayout = (() => {
       seen.add(entry.id);
       list.push({ id: entry.id, hidden: entry.hidden === true, ...extra(entry) });
     }
-    for (const { id, hidden } of catalog) if (!seen.has(id)) list.push({ id, hidden: hidden === true, ...extra({}) });
+    let front = 0;
+    for (const { id, hidden, first } of catalog) {
+      if (seen.has(id)) continue;
+      const entry = { id, hidden: hidden === true, ...extra({}) };
+      if (first && saved?.length) list.splice(front++, 0, entry); else list.push(entry);
+    }
     return list;
   }
   // Section width in twelfths of the page: two sections of 6 sit side by side.

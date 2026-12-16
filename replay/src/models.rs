@@ -1,0 +1,265 @@
+//! Player and equipment assets are read directly from the installed game.
+//! Animation skeletons and model skeletons use different orders and helper bones.
+use anyhow::{Context,Result,ensure};
+use crate::{anim::{Clip,Rig,Locomotion,string,strings},demo::{Demo,Pose},world::{Archive,array,surface}};
+use glam::{Mat4,Quat,Vec2,Vec3};
+use heatel::{Model,Resource};
+use std::collections::HashMap;
+
+#[repr(C)]
+#[derive(Clone,Copy,bytemuck::Pod,bytemuck::Zeroable)]
+pub struct SkinVertex{
+    pos:[f32;3],uv:[f32;2],normal:[f32;3],layer:f32,joints:[u16;4],weights:[u8;4],
+}
+#[derive(Default)]
+pub struct Buffers{pub vertices:Vec<SkinVertex>,pub indices:Vec<u32>}
+struct Binding{
+    inverse:Mat4, parent:Option<usize>, track:Option<usize>,
+}
+struct Mesh {first:i32,count:i32,bones:Vec<Binding>}
+pub struct Draw {pub first:i32,pub count:i32,pub matrices:Vec<[f32;16]>,pub view:bool}
+
+fn source([y,z,x]:[f32;3])->Vec3{Vec3::new(x,y,z)}
+impl Buffers{
+    fn append(&mut self,a:&Archive,model:&Model,rig:Option<&Rig>,textures:&mut Vec<String>,include:impl Fn(&str)->bool)->Result<Mesh>{
+        let mut bind:Vec<Mat4>=Vec::new();
+        // heatel exposes glTF positions in metres and converts only the root joint.
+        let undo=Mat4::from_quat(Quat::from_xyzw(0.5,0.5,0.5,0.5));
+        let bones=model.bones.iter().map(|b|{
+            let local=Mat4::from_scale_rotation_translation(Vec3::splat(b.scale),Quat::from_array(b.rotation),Vec3::from(b.translation)/0.0254);
+            let world=b.parent.map_or(undo,|i|bind[i])*local;
+            bind.push(world);
+            Binding{inverse:world.inverse(),parent:b.parent,track:rig.and_then(|r|r.find(&b.name))}
+        }).collect::<Vec<_>>();
+        ensure!(bones.len()<=128,"Model exceeds bone palette");
+        let first=self.indices.len() as i32;
+        for mesh in &model.meshes {
+            if !include(&mesh.name){continue}
+            for p in &mesh.primitives{
+                if p.material.contains("sticker_gaps"){continue}
+                let Some(mat)=surface(a,&p.material,textures)? else {continue};
+                let vb=&mesh.vertices[p.vertices];
+                let Some(uv)=vb.uvs.first() else{continue};
+                let mut ids=vec![u32::MAX;vb.positions.len()];
+                for &idx in &p.indices{
+                    let i=idx as usize;
+                    if ids[i]==u32::MAX{
+                        ids[i]=self.vertices.len() as u32;
+                        let (joints,weights)=vb.skin.as_ref().map_or(([0;4],[255,0,0,0]),|s|(s.joints[i],s.weights[i].map(|w|(w*255.).round() as u8)));
+                        ensure!(joints.iter().all(|&j|(j as usize)<bones.len().max(1)),"Invalid joint index");
+                        self.vertices.push(SkinVertex{pos:(source(vb.positions[i])/0.0254).into(),uv:uv[i],normal:vb.normals.as_ref().map_or(Vec3::Z,|n|source(n[i])).into(),layer:mat.layer,joints,weights});
+                    }
+                    self.indices.push(ids[i]);
+                }
+            }
+        }
+        let count=self.indices.len() as i32-first;
+        ensure!(count>0,"No drawable model surfaces");
+        Ok(Mesh{first,count,bones})
+    }
+}
+impl Mesh{
+    fn draw(&self,base:Mat4,pose:&[Mat4],view:bool)->Draw{
+        // A helper with no animation channel keeps its local bind transform, so
+        // its skinning matrix is exactly the parent's skinning matrix.
+        let mut matrices=Vec::with_capacity(self.bones.len().max(1));
+        for b in &self.bones{
+            let transform=if let Some(&m)=b.track.and_then(|j|pose.get(j)){
+                (base*m*b.inverse).to_cols_array()
+            }else if let Some(parent)=b.parent{matrices[parent]}else{base.to_cols_array()};
+            matrices.push(transform);
+        }
+        if matrices.is_empty(){matrices.push(base.to_cols_array())}
+        Draw{first:self.first,count:self.count,matrices,view}
+    }
+}
+struct Agent{body:Mesh,hands:Mesh}
+struct Action {main:Clip,secondary:Option<(Rig,Clip)>}
+impl Action{
+    fn load(a:&Archive,path:&str,rig:&Rig)->Result<Self>{
+        let v=a.kv(path)?;
+        let main=Clip::parse(&v,rig.names.len())?;
+        let mut secondary=None;
+        for sub in array(&v,"m_secondaryAnimations"){
+            let name=string(sub,"m_skeleton")?;
+            if !name.contains("/weapons/"){continue}
+            let skeleton=Rig::load(a,name)?;
+            let clip=Clip::parse(sub,skeleton.names.len())?;
+            secondary=Some((skeleton,clip));
+            break
+        }
+        Ok(Self{main,secondary})
+    }
+    fn active(&self,age:f32)->Option<(&Self,f32)>{
+        (age>=0. && age<self.main.duration).then(|| (self,age/self.main.duration))
+    }
+}
+#[derive(Default)]
+struct Actions {idle:Option<Action>,draw:Option<Action>,reload:Option<Action>,shoot:Option<Action>}
+impl Actions{
+    fn load(a:&Archive,path:&str,rig:&Rig)->Result<Self>{
+        let v=a.kv(path)?;
+        let slots=strings(&v,"m_resources");
+        let lookup=|prefixes:&[&str]|{
+            let name=prefixes.iter().find_map(|prefix|slots.iter().find(|s|s.rsplit('/').next().is_some_and(|s|s.starts_with(prefix)&&s.ends_with(".vnmclip"))));
+            name.and_then(|s|Action::load(a,s,rig).map_err(|e|eprintln!("Skipping {s}: {e:#}")).ok())
+        };
+        Ok(Self{idle:lookup(&["idle_"]),draw:lookup(&["draw_"]),reload:lookup(&["reload_"]),shoot:lookup(&["shoot1_","shoot_","light_miss1_","throw_overhand_"])})
+    }
+    fn current(&self,p:Pose,t:f32,hz:f32,shot:f32)->Option<(&Action,f32)>{
+        self.reload.as_ref().and_then(|v|if p.reload_since>=0{v.active((t-p.reload_since as f32)/hz)}else{None})
+        .or_else(||self.shoot.as_ref()?.active(shot))
+        .or_else(||self.draw.as_ref()?.active((t-p.equipped_since as f32)/hz))
+        .or_else(||self.idle.as_ref().map(|a|(a,(t/hz/a.main.duration.max(0.001)).fract())))
+    }
+}
+struct Item{mesh:Mesh,kind:usize,view:Actions,world:Actions}
+struct Skeleton {rig:Rig,slot:usize}
+impl Skeleton{
+    fn load(a:&Archive,name:&str)->Result<Self>{
+        let rig=Rig::load(a,&format!("animation/skeletons/characters/{name}.vnmskel"))?;
+        let slot=rig.find("wpn").context("Missing equipment attachment")?;
+        Ok(Self{rig,slot})
+    }
+}
+pub struct Assets {pub buffers:Buffers,pub library:Library}
+pub struct Library {
+    world:Skeleton,view:Skeleton,agents:[Agent;2],movement:Vec<Locomotion>,items:HashMap<String,Item>,
+}
+
+fn variant(key:&str)->&str{
+    match key{
+        "m4a1_silencer"=>"m4a1s","glock18"=>"glock","usp_silencer"=>"usp","galilar"=>"galil","fiveseven"=>"five_seven",
+        "hegrenade"=>"he","smokegrenade"=>"smoke","flashbang"=>"flash","elite"=>"elites",
+        s=>s.strip_prefix("knife_").unwrap_or(s)
+    }
+}
+fn key(name:&str,ct:bool)->&str{
+    match name{
+        "m4a1"=>"m4a4","glock"=>"glock18","incgrenade"=>"incendiary","knife_t"=>"knife_default_t",
+        s if s.starts_with("knife")||s=="bayonet"=>if ct{"knife_default_ct"}else{"knife_default_t"},
+        s=>s,
+    }
+}
+fn item_graph(group:&str,kind:&str,id:&str)->String{
+    let suffix=match (group,id){
+        (_,"c4")=>String::new(),
+        ("viewmodel","elites"|"revolver")|(_,"cz75a")=>format!("_gun_{}",id.trim_end_matches('a')),
+        _=>format!("_{kind}.vnmgraph+{}",variant(id))
+    };
+    format!("animation/graphs/{group}/{group}{suffix}.vnmgraph")
+}
+impl Assets{
+    pub fn load(a:&Archive,textures:&mut Vec<String>)->Result<Self>{
+        let world=Skeleton::load(a,"worldmodel")?;
+        let view=Skeleton::load(a,"viewmodel")?;
+        let movement=["rifle","pistol","knife"].iter().map(|v|Locomotion::load(a,v,world.rig.names.len()).with_context(||format!("Reading {v} movement graph"))).collect::<Result<Vec<_>>>()?;
+        let mut buffers=Buffers::default();
+        let mut agent=|id:&str|->Result<_>{
+            let b=a.read(&format!("agents/models/{id}/{id}.vmdl"))?;
+            let model=Model::read(&Resource::parse(&b)?)?;
+            let body=buffers.append(a,&model,Some(&world.rig),textures,|s|s.starts_with("thirdperson_"))?;
+            let hands=buffers.append(a,&model,Some(&view.rig),textures,|s|s.starts_with("firstperson_"))?;
+            Ok(Agent{body,hands})
+        };
+        let agents=[agent("tm_phoenix")?,agent("ctm_sas")?];
+        let main=a.kv("animation/graphs/worldmodel/worldmodel.vnmgraph")?;
+        let base=strings(&main,"m_resources");
+        let mut items=HashMap::new();
+        for entry in a.pak.entries().filter(|e|e.ext()=="vmdl_c"){
+            let path=entry.path();
+            let Some(rest)=path.strip_prefix("weapons/models/") else{continue};
+            let Some((folder,file))=rest.rsplit_once('/') else{continue};
+            let id=folder.rsplit('/').next().unwrap();
+            if !file.starts_with("weapon_") || (!file.ends_with(&format!("_{id}.vmdl_c")) && file!="weapon_incendiarygrenade.vmdl_c"){continue}
+            let group=match folder{
+                "knife/knife_default_t"|"knife/knife_default_ct"=>"knife",
+                s if s.starts_with("grenade/")=>"grenade",
+                s if !s.contains('/') && id!="healthshot"=>"gun",
+                _=>continue,
+            };
+            let kind=if group!="gun" || id=="c4"{2}else if file.contains("_pist_")||id=="taser"{1}else{0};
+            let load=||->Result<Item>{
+                let first=Actions::load(a,&item_graph("viewmodel",group,id),&view.rig)?;
+                let mut third=if id=="c4"{Actions::default()}else{Actions::load(a,&item_graph("worldmodel",group,id),&world.rig).unwrap_or_default()};
+                let idle=match id{"ak47"=>"ak","hkp2000"=>"hkp","galilar"|"fiveseven"|"elite"|"cz75a"=>id,_ if group=="grenade" && id!="molotov"=>"grenade",_=>variant(id)};
+                let suffix=format!("/idle_{idle}.vnmclip");
+                if let Some(s)=base.iter().find(|s|s.ends_with(&suffix)){
+                    third.idle=Some(Action::load(a,s,&world.rig)?);
+                }
+                let secondary=first.idle.as_ref().and_then(|a|a.secondary.as_ref()).map(|(r,_)|r);
+                let b=a.pak.read(&a.src,entry)?;
+                let model=Model::read(&Resource::parse(&b)?)?;
+                let hd=model.meshes.iter().any(|m|m.name=="body_hd");
+                let mesh=buffers.append(a,&model,secondary,textures,|s|if hd{s=="body_hd"}else{s.starts_with("body")||model.meshes.len()==1})?;
+                Ok(Item{mesh,kind,view:first,world:third})
+            };
+            match load(){Ok(item)=>{items.insert(id.to_owned(),item);},Err(e)=>eprintln!("Skipping {id}: {e:#}")}
+        }
+        eprintln!("AnimGraph 2: {} item models, {} skinned vertices",items.len(),buffers.vertices.len());
+        Ok(Assets{buffers,library:Library{world,view,agents,movement,items}})
+    }
+}
+impl Library{
+    pub fn draws(&self,d:&Demo,t:f32,poses:&[Option<Pose>],pov:Option<usize>,eye:Vec3)->Vec<Draw>{
+        let mut draws=Vec::with_capacity(2*poses.len());
+        let tick=t as i32;
+        let recent=d.shots.partition_point(|s|s.0<=tick);
+        for (i,p) in poses.iter().enumerate(){
+            let Some(p)=*p else{continue};
+            let first=Some(i)==pov;
+            if p.hp==0 || (first && p.scoped) || (!first && eye.distance_squared(p.eyes())<144.){continue}
+            let agent=&self.agents[p.ct as usize];
+            let item=self.items.get(key(&d.items[p.item as usize],p.ct));
+            let shot=d.shots[..recent].iter().rev().take_while(|s|s.0>=tick-2*d.hz as i32 && s.0>=p.equipped_since).find(|s|s.1==d.tracks[i].id).map_or(f32::INFINITY,|s|(t-s.0 as f32)/d.hz);
+            let skel=if first{&self.view}else{&self.world};
+            let action=item.and_then(|m|if first{&m.view}else{&m.world}.current(p,t,d.hz,shot));
+            let base;
+            let globals;
+            if first {
+                let Some((a,phase))=action else{continue};
+                let mut pose=a.main.pose(phase);
+                if a.main.additive && let Some(idle)=item.and_then(|m|m.view.idle.as_ref()){
+                    let mut rest=idle.main.pose(0.);
+                    apply(&mut rest,&pose,true,1.);pose=rest;
+                }
+                globals=skel.rig.global(&pose);
+                base=Mat4::IDENTITY;
+                draws.push(agent.hands.draw(base,&globals,true));
+            }else{
+                let yaw=p.yaw.to_radians();
+                let speed=Vec2::from_angle(-yaw).rotate(Vec2::from(p.velocity));
+                let air=if p.air_since<0{-1.}else{(t-p.air_since as f32)/d.hz};
+                let mut pose=self.movement[item.map_or(0,|m|m.kind)].pose(speed,(64.-p.eye)/18.,air,p.cycle,skel.rig.names.len());
+                if let Some((clip,f))=action{
+                    let layer=clip.main.pose(f);
+                    for (n,name) in skel.rig.names.iter().enumerate(){
+                        if n<2 || name.starts_with("leg_")||name.starts_with("ankle")||name.starts_with("ball_"){continue}
+                        apply(&mut pose[n..=n],&layer[n..=n],clip.main.additive,1.);
+                    }
+                }
+                let mut bones=skel.rig.global(&pose);
+                let pivot=bones[4].w_axis.truncate();
+                let tilt=Mat4::from_translation(pivot)*Mat4::from_rotation_y(p.pitch.to_radians().clamp(-1.2,1.2))*Mat4::from_translation(-pivot);
+                for (j,m) in bones.iter_mut().enumerate(){
+                    if j>=4 && !(16..22).contains(&j) && !(68..72).contains(&j){*m=tilt* *m;}
+                }
+                globals=bones;
+                base=Mat4::from_rotation_translation(Quat::from_rotation_z(yaw),p.pos());
+                draws.push(agent.body.draw(base,&globals,false));
+            }
+            if let Some(item)=item{
+                let secondary=action.and_then(|(a,f)|a.secondary.as_ref().map(|(r,c)|r.global(&c.pose(f)))).unwrap_or_default();
+                draws.push(item.mesh.draw(base*globals[skel.slot],&secondary,first));
+            }
+        }
+        draws
+    }
+}
+fn apply(base:&mut [crate::anim::Joint],layer:&[crate::anim::Joint],additive:bool,weight:f32){
+    for (a,b) in base.iter_mut().zip(layer){
+        let mut target=*b;
+        if additive{target.p+=a.p;target.q=a.q*b.q;target.scale+=a.scale;}
+        *a=a.mix(target,weight);
+    }
+}
