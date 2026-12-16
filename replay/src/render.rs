@@ -529,6 +529,7 @@ struct Shadow {
     size: i32,
 }
 pub struct Renderer {
+    glow: crate::glow::Glow,
     sprites: Sprites,
     skin: Skin,
     smoke: Smoke,
@@ -894,6 +895,7 @@ impl Renderer {
             Ok(Arc::new(Self {
                 effect_uniforms: [program,skin.program].map(|p| ["effect_count", "effect_lights[0]"]
                     .map(|name| g.get_uniform_location(p, name).unwrap())),
+                glow: crate::glow::Glow::new(g, SKIN_VERT)?,
                 cameras: [program,skin.program].map(|p| g.get_uniform_location(p,"camera").unwrap()),
                 sprites,
                 skin,
@@ -1153,6 +1155,7 @@ impl Renderer {
                     if pass {
                         self.draw_sprites(g, v);
                         self.draw_smokes(g, v);
+                        self.glow.draw(g, fbo, self.skin.vao, v.vp, &v.draws);
                         g.use_program(Some(self.skin.program));
                         g.bind_vertex_array(Some(self.skin.vao));
                         g.enable(gl::CULL_FACE);
