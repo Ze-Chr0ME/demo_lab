@@ -119,9 +119,9 @@ fn flash(o: &mut Out, lights: &mut Vec<Light>, pos: Vec3, a: f32) {
 
 /// Burning ground fire. Incendiaries burn white-hot with a teal start burst, Molotovs orange.
 fn fire(o: &mut Out, lights: &mut Vec<Light>, pos: Vec3, age: f32, left: f32, inc: bool) {
-    let grow = 1. - (-age * 1.8).exp();
+    let grow = 1. - (-age * 0.9).exp();
     let fade = (left * 1.2).clamp(0., 1.);
-    let radius = 18. + 32. * grow;
+    let radius = 24. + 96. * grow;
     // Impact burst: inferno_fx/incendiary_explosion (teal) or molotov_explosion (orange).
     if age < 0.9 {
         let k = (1. - age / 0.9).powi(2);
@@ -148,14 +148,14 @@ fn fire(o: &mut Out, lights: &mut Vec<Light>, pos: Vec3, age: f32, left: f32, in
     let alive = fade * (age / 0.25).min(1.);
     // Flames: phyllotaxis disc that spreads with the inferno, each an animated sheet sprite.
     let kind = if inc { 9 } else { 0 };
-    for i in 0..30 {
+    for i in 0..52 {
         let f = i as f32;
         let (s, c) = (f * 2.39996).sin_cos();
-        let r = (f / 30.).sqrt() * radius;
-        let edge = 1. - 0.4 * (f / 30.);
-        let h = (34. + 34. * hash(f + 0.3)) * edge * (0.5 + 0.5 * alive);
+        let r = (f / 52.).sqrt() * radius;
+        let edge = 1. - 0.45 * (f / 52.);
+        let h = (22. + 26. * hash(f + 0.3)) * edge * (0.5 + 0.5 * alive);
         let phase = (age * (1.1 + 0.4 * hash(f + 9.)) + hash(f)).fract();
-        o.add(kind, pos + Vec3::new(s * r, c * r, h * 0.9), h, phase, f, alive * 0.65);
+        o.add(kind, pos + Vec3::new(s * r, c * r, h * 0.9), h, phase, f, alive * 0.5);
     }
     // Bloom over the fire: the burning core is overbright in CS2.
     let flicker = 0.85 + 0.15 * (age * 11.).sin() * (age * 7.3 + 1.).cos();
@@ -177,7 +177,7 @@ fn fire(o: &mut Out, lights: &mut Vec<Light>, pos: Vec3, age: f32, left: f32, in
         }
     }
     let color = if inc { Vec3::new(242., 211., 147.) } else { Vec3::new(255., 150., 70.) } / 255.;
-    lights.push(Light { pos: pos + Vec3::Z * 45., radius: 200. + 120. * grow, color: color * 0.6 * alive * flicker });
+    lights.push(Light { pos: pos + Vec3::Z * 45., radius: 220. + 160. * grow, color: color * 0.85 * alive * flicker });
 }
 
 /// Appends the grenade effects visible at demo time `t`.
