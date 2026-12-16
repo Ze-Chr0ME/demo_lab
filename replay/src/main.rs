@@ -1,4 +1,5 @@
 mod actors;
+mod grenades;
 mod impacts;
 mod anim;
 mod models;

@@ -747,6 +747,10 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                 let vp = Mat4::perspective_rh_gl(vfov, rect.aspect_ratio(), 1.5, 11000.) * camera;
                 let mut dynamic = Vec::with_capacity(3);
                 let smokes = actors::smokes(&self.d,self.t);
+                let mut sprites = actors::sprites(&self.d,self.t);
+                let mut lights = vec![];
+                crate::grenades::append(&mut sprites,&mut lights,&self.d,self.t);
+                crate::impacts::append(&mut sprites,&self.impacts,&self.d,self.t,eye);
                 let smoked = smokes.iter().any(|m| m.contains(eye));
                 let draws=renderer.models.draws(&self.d,self.t,&poses,self.free.is_none().then_some(self.player),eye);
                 // Fill only untouched depth pixels with a horizon gradient.
@@ -776,11 +780,8 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                             * Mat4::from_rotation_y(p.pitch.to_radians()),
                         sync_gpu: self.bench.is_some(),
                         smokes,
-                        sprites: {
-                            let mut sprites = actors::sprites(&self.d,self.t);
-                            crate::impacts::append(&mut sprites,&self.impacts,&self.d,self.t,eye);
-                            sprites
-                        },
+                        sprites,
+                        lights,
                         capture: self.bench.as_ref().filter(|s| s.len() % 90 == 60).and_then(|s| {
                             let dir = std::env::var_os("DUST_CAPTURE")?;
                             Some(std::path::Path::new(&dir).join(format!("frame{}.rgba", s.len())))
