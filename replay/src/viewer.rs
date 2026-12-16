@@ -12,6 +12,8 @@ use glam::{Mat4, Vec3};
 mod hud;
 #[path = "stats.rs"]
 mod stats;
+#[path = "overlay.rs"]
+mod overlay;
 pub use hud::init as init_hud;
 use std::{sync::Arc, time::Instant};
 
@@ -50,6 +52,7 @@ pub struct Viewer {
     scores: stats::History,
     impacts: Vec<crate::impacts::Impact>,
     shots: Option<Shots>,
+    trail_sides: std::collections::HashMap<i32, bool>,
 }
 /// DUST_SHOTS=<dir> with DUST_SHOT_TICKS=a,b,c: paused screenshots at fixed ticks, then exit.
 struct Shots {
@@ -127,6 +130,7 @@ impl Viewer {
             zoom_cuts.sort_by_key(|&(_, tick)| tick);
         }
         Self {
+            trail_sides: overlay::trail_sides(&d),
             impacts: vec![],
             hud_ready: false,
             textures: hud::Textures::default(),
@@ -791,6 +795,8 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                 if smoked {
                     paint.rect_filled(rect, 0., Color::from_rgb(163, 161, 157));
                 }
+                self.trails(paint, rect, vp);
+                self.tags(ui, rect, vp, &poses);
                 let m = rect.center();
                 if self.free.is_none() {
                     let alpha = self
@@ -811,13 +817,7 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                     if alpha > 0 {
                         paint.rect_filled(rect, 0., Color::from_white_alpha(alpha));
                     }
-                    // Taking damage: red edges that fade over half a second.
-                    let hurt = self.hurt(0.5);
-                    if hurt > 0.01 {
-                        for (w, a) in [(rect.height() * 0.09, 0.55), (rect.height() * 0.04, 0.8)] {
-                            paint.rect_stroke(rect.shrink(w * 0.5), 0., Stroke::new(w, Color::from_rgba_unmultiplied(170, 10, 10, (hurt * a * 255.) as u8)));
-                        }
-                    }
+                    // CS2 draws no red screen edges for a spectated player taking damage.
                     if p.scoped {
                         let radius = rect.height() * 0.49;
                         let mut mask = egui::Mesh::default();
