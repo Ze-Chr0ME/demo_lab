@@ -8,7 +8,7 @@ Scenes come from <ref>/scenes.json (see cs2rec.js). "cam" scenes use the same fi
 "player" scenes use that player's True view. CS2 frame for tick T = video frame T - start - 6.
 Writes <outdir>/<scene>_<tick>.png (CS2 left, viewer right, half size), sheet_<scene>.png (all ticks
 stacked) and the raw full-size frames cs2_<scene>_<tick>.png / shot_<scene>_<tick>.png.
-Viewer windows open on the secondary monitor (-1900,380), muted, without taking focus.
+Viewer windows run on a hidden desktop (hidden.ps1), muted, capped at 60 FPS.
 """
 import sys, os, json, subprocess
 from PIL import Image, ImageDraw
@@ -31,7 +31,9 @@ want = [(a.split('=')[0], [int(t) for t in a.split('=')[1].split(',')]) for a in
 
 def viewer(extra_env, extra_args):
     env = dict(os.environ, DUST_MUTE='1', DUST_SHOT_CINEMA='1', DUST_SHOTS=out, **extra_env)
-    subprocess.run([exe, DEMO, '--size', '1600x900', '--window-pos', '-1900,380', *extra_args], env=env,
+    # On a hidden desktop (hidden.ps1): nothing shows on the user's screens.
+    subprocess.run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', os.path.join(HERE, 'hidden.ps1'),
+                    exe, DEMO, '--size', '1600x900', *extra_args], env=env,
                    cwd=ROOT, stdout=subprocess.DEVNULL, stderr=open(os.path.join(out, 'viewer.log'), 'a'))
 
 cams = []

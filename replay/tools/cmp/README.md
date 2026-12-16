@@ -6,7 +6,10 @@ spectator HUD on), plus `scenes.json` describing each scene.
 
 - `cmp.py <outdir> <scene>=<tick>,...` renders the viewer at the same ticks and camera and writes
   side-by-side PNGs (CS2 left, viewer right). Use `--exe` to test a viewer built in another checkout.
-- `cs2rec.js <scenes.json> <outdir> --keep` records new reference scenes. It drives the CS2 that HLAE
+- `hidden.ps1 <exe> [args]` runs a program on a hidden Windows desktop (nothing on the user's screens).
+  cmp.py launches every viewer this way. Use it for any viewer run, benchmarks included.
+- `cs2rec.js` is disabled unless `DUST_ALLOW_CS2=1` (the user wants CS2 closed; work from the existing
+  clips). It records new reference scenes. It drives the CS2 that HLAE
   started (console port 2121) and launches one if none is running. Only one caller at a time (lock).
   Add new scenes to `reference/scenes.json` and copy their folders into `reference/`.
 - `console.js "cmd" ...` sends console commands to that CS2 and prints the reply.

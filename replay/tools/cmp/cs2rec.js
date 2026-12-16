@@ -39,6 +39,12 @@ async function lock() {
 }
 process.on('exit', () => { try { if (fs.readFileSync(path.join(LOCK, 'pid'), 'utf8') === String(process.pid)) fs.rmSync(LOCK, { recursive: true, force: true }); } catch {} });
 
+if (!process.env.DUST_ALLOW_CS2) {
+  console.error('CS2 recording is disabled: the user wants CS2 closed. Use the existing reference clips in replay/reference.');
+  console.error('Only the orchestrator records new scenes (DUST_ALLOW_CS2=1).');
+  process.exit(2);
+}
+
 (async () => {
   await lock();
   fs.mkdirSync(out, { recursive: true });
@@ -47,16 +53,25 @@ process.on('exit', () => { try { if (fs.readFileSync(path.join(LOCK, 'pid'), 'ut
     cs2Dir: 'D:/SteamLibrary/steamapps/common/Counter-Strike Global Offensive', port: 2121,
     width: 1600, height: 900, ffmpegPath: 'C:\\ffmpeg\\ffmpeg.exe', log,
   });
+  // CS2 saves the -w/-h window size into the user's video config on quit: keep their file and put it back.
+  const VIDEO = 'C:/Program Files (x86)/Steam/userdata/984284938/730/local/cfg/cs2_video.txt';
+  const VIDEO_KEEP = path.join(require('os').tmpdir(), 'dust-cs2rec.cs2_video.txt');
+  if (!fs.existsSync(VIDEO_KEEP) && fs.existsSync(VIDEO)) fs.copyFileSync(VIDEO, VIDEO_KEEP);
   const mover = setInterval(() => moveWindow(), 4000);
   const r = await s.start(() => false);
   log('connected', r);
   await sleep(8000);
   log(moveWindow());
-  const restore = {};
+  // The user's original values survive --keep runs in a state file: a later run would otherwise read
+  // the already-changed value (volume 0) as the user's and CS2 saves it on quit.
+  const STATE = path.join(require('os').tmpdir(), 'dust-cs2rec.restore.json');
+  const restore = fs.existsSync(STATE) ? JSON.parse(fs.readFileSync(STATE, 'utf8')) : {};
   for (const [cvar, value] of Object.entries({ engine_no_focus_sleep: '0', fps_max: '0', volume: '0' })) {
     const was = await s.query(cvar);
-    if (was !== null && was !== value) { restore[cvar] = was; await s.send([`${cvar} ${value}`]); }
+    if (was !== null && was !== value && !(cvar in restore)) restore[cvar] = was;
+    await s.send([`${cvar} ${value}`]);
   }
+  fs.writeFileSync(STATE, JSON.stringify(restore));
   log('restore later', restore);
   const opts = '-c:v h264_nvenc -preset p7 -rc vbr -cq 12 -b:v 0 -pix_fmt yuv444p -profile:v high444p {QUOTE}{AFX_STREAM_PATH}\\\\video.mp4{QUOTE}';
   await s.send([
@@ -103,13 +118,15 @@ process.on('exit', () => { try { if (fs.readFileSync(path.join(LOCK, 'pid'), 'ut
     log(sc.name, ok ? 'recorded' : 'TIMEOUT', fs.readdirSync(dir).join(','));
   }
   fs.writeFileSync(path.join(out, 'console.log'), s.buf);
-  await s.send(['demo_timescale 1', ...Object.entries(restore).map(([c, v]) => `${c} ${v}`)]);
   clearInterval(mover);
   if (!keep) {
+    await s.send(['demo_timescale 1', ...Object.entries(restore).map(([c, v]) => `${c} ${v}`)]);
+    fs.rmSync(STATE, { force: true });
     await sleep(1500);
     await s.send(['quit']).catch(() => {});
     await sleep(12000);
     try { execFileSync('taskkill', ['/IM', 'cs2.exe', '/F'], { windowsHide: true }); } catch {}
+    if (fs.existsSync(VIDEO_KEEP)) { fs.copyFileSync(VIDEO_KEEP, VIDEO); fs.rmSync(VIDEO_KEEP); }
   }
   log('done');
   process.exit(0);

@@ -37,6 +37,10 @@ pub struct Viewer {
     player: usize,
     free: Option<Pose>,
     last: Instant,
+    /// Frame-rate cap (DUST_FPS_CAP; 60 by default for benchmark and screenshot runs, 0 = off) and
+    /// how long this frame slept for it, so benchmark times only count real work.
+    cap: Option<f32>,
+    slept: f32,
     full: bool,
     clean: bool,
     transport: bool,
@@ -143,6 +147,11 @@ impl Viewer {
             player,
             free: None,
             last: Instant::now(),
+            cap: match std::env::var("DUST_FPS_CAP").ok().and_then(|v| v.parse::<f32>().ok()) {
+                Some(c) => (c > 0.).then_some(c),
+                None => (bench || std::env::var_os("DUST_SHOTS").is_some()).then_some(60.),
+            },
+            slept: 0.,
             full: false,
             clean: false,
             transport: true,
@@ -509,6 +518,14 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
         });
     }
     pub fn ui(&mut self, ctx: &egui::Context, renderer: &Arc<Renderer>) -> bool {
+        self.slept = 0.;
+        if let Some(cap) = self.cap {
+            let wait = 1. / cap - self.last.elapsed().as_secs_f32();
+            if wait > 0. {
+                std::thread::sleep(std::time::Duration::from_secs_f32(wait));
+                self.slept = wait;
+            }
+        }
         hud::setup(ctx, &mut self.hud_ready, &mut self.textures);
         // Debug: DUST_CAPTURE_UI=<dir> saves whole-window screenshots (HUD included) in benchmark mode.
         if let (Some(dir), Some(n)) = (std::env::var_os("DUST_CAPTURE_UI"), self.bench.as_ref().map(Vec::len)) {
@@ -556,7 +573,8 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
             self.playing = false
         }
         if let Some(samples) = &mut self.bench {
-            samples.push(dt * 1000.);
+            // Work time only: the cap's sleep is not part of the frame's cost.
+            samples.push((dt - self.slept).max(0.) * 1000.);
 
             let i = samples.len();
             // Reproducible in-motion sequence through different players and rounds.
