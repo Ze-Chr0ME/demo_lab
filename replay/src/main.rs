@@ -4,6 +4,8 @@ mod impacts;
 mod anim;
 mod models;
 mod demo;
+mod hudinfo;
+mod glow;
 mod render;
 mod sound;
 mod surfaces;
@@ -96,7 +98,10 @@ impl App {
         std::thread::spawn(move || {
             let load = || -> Load {
                 let (d, w) = rayon::join(
-                    || Demo::load(&path),
+                    || {
+                        hudinfo::load(path.clone());
+                        Demo::load(&path)
+                    },
                     || {
                         if need_map {
                             {

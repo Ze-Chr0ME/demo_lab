@@ -4,7 +4,7 @@ use std::{collections::HashSet, time::Instant};
 
 const PAWN: &str = "CCSPlayerPawn";
 const CONTROLLER: &str = "CCSPlayerController";
-const FIELDS: [&str; 9] = [
+const FIELDS: [&str; 10] = [
     "m_hController",
     "m_vecViewOffset.m_vecZ",
     "m_pMovementServices.m_flDuckAmount",
@@ -14,6 +14,7 @@ const FIELDS: [&str; 9] = [
     "m_pCameraServices.m_flFOVRate",
     "m_pCameraServices.m_vecCsViewPunchAngle",
     "m_pCameraServices.m_nCsViewPunchAngleTick",
+    "m_EconGloves.m_iItemDefinitionIndex",
 ];
 
 #[derive(Default)]
@@ -67,7 +68,7 @@ pub(super) fn read(parser: &Parser, tracks: &mut [Track], hz: f32, last: i32) ->
         return Ok(());
     };
     let steam = controller.resolve_field_key("m_steamID");
-    let [owner, eye, duck, fov, start, time, rate, angles, tick] =
+    let [owner, eye, duck, fov, start, time, rate, angles, tick, gloves] =
         FIELDS.map(|field| pawn.resolve_field_key(field));
     let filter = parser.tick_property_filter(vec![
         (PAWN, FIELDS.map(String::from).to_vec()),
@@ -99,7 +100,8 @@ pub(super) fn read(parser: &Parser, tracks: &mut [Track], hz: f32, last: i32) ->
                     continue;
                 };
                 let state = &mut states[i];
-                let poses = &mut tracks[i].poses;
+                let track = &mut tracks[i];
+                let poses = &mut track.poses;
                 while poses.get(state.next).is_some_and(|p| p.tick < ctx.tick()) {
                     state.next += 1;
                 }
@@ -127,6 +129,9 @@ pub(super) fn read(parser: &Parser, tracks: &mut [Track], hz: f32, last: i32) ->
                         e.get_u32(start),
                         e.get_u32(fov),
                     );
+                }
+                if has(gloves) {
+                    track.gloves[p.ct as usize] = e.get_u32(gloves) as u16;
                 }
                 if has(angles) && has(tick) {
                     state.punch(p, hz, e.get_i64(tick), e.get_qangle(angles));

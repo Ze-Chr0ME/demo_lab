@@ -368,6 +368,7 @@ struct Shadow {
     size: i32,
 }
 pub struct Renderer {
+    glow: crate::glow::Glow,
     sprites: Sprites,
     skin: Skin,
     smoke: smoke::Pass,
@@ -693,6 +694,7 @@ impl Renderer {
                 "Map upload failed ({err:#x}). OpenGL 4.2 with BPTC texture compression is required."
             );
             Ok(Arc::new(Self {
+                glow: crate::glow::Glow::new(g, SKIN_VERT)?,
                 cameras: [program,skin.program].map(|p| g.get_uniform_location(p,"camera").unwrap()),
                 sprites,
                 skin,
@@ -889,6 +891,7 @@ impl Renderer {
                     if pass {
                         self.draw_sprites(g, v);
                         self.smoke.draw(g, v, viewport, self.static_light, fbo);
+                        self.glow.draw(g, fbo, self.skin.vao, v.vp, &v.draws);
                         g.use_program(Some(self.skin.program));
                         g.bind_vertex_array(Some(self.skin.vao));
                         g.enable(gl::CULL_FACE);

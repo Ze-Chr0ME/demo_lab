@@ -19,10 +19,15 @@ struct Binding{
 struct Mesh {first:i32,count:i32,bones:Vec<Binding>}
 pub struct Draw {
     pub first:i32,pub count:i32,pub matrices:Vec<[f32;16]>,pub view:bool,
+    /// Spectator X-ray glow color (living players other than the first-person POV).
+    pub glow:Option<[f32;3]>,
     center: Vec3,
     radius: f32,
 }
 impl Draw {
+    pub fn sphere(&self) -> (Vec3, f32) {
+        (self.center, self.radius)
+    }
     pub fn visible(&self, planes: &[glam::Vec4; 6]) -> bool {
         planes.iter().all(|plane| plane.dot(self.center.extend(1.)) >= -self.radius)
     }
@@ -81,10 +86,12 @@ impl Mesh{
         if matrices.is_empty(){matrices.push(base.to_cols_array())}
         // Animated bodies can fall a full body length away from the root.
         let radius = if self.bones.len() > 48 { 128. } else { 72. };
-        Draw{first:self.first,count:self.count,matrices,view,center:base.w_axis.truncate(),radius}
+        Draw{first:self.first,count:self.count,matrices,view,glow:None,center:base.w_axis.truncate(),radius}
     }
 }
-struct Agent{body:Mesh,hands:Mesh}
+/// `hands`: the agent's default first-person gloves and sleeves. `sleeves` alone, worn with
+/// equipped econ gloves, whose viewmodel mesh brings its own forearms (CS2 draws both).
+struct Agent{body:Mesh,hands:Mesh,sleeves:Option<Mesh>}
 struct SoundMarker {
     seconds: f32,
     event: String,
@@ -149,7 +156,7 @@ impl Skeleton{
 }
 pub struct Assets {pub buffers:Buffers,pub library:Library}
 pub struct Library {
-    world:Skeleton,view:Skeleton,agents:[Agent;2],custom:HashMap<u16,std::sync::Arc<Agent>>,movement:Vec<Locomotion>,items:HashMap<String,Item>,
+    world:Skeleton,view:Skeleton,agents:[Agent;2],custom:HashMap<u16,std::sync::Arc<Agent>>,gloves:HashMap<u16,Mesh>,movement:Vec<Locomotion>,items:HashMap<String,Item>,
     /// CS2's shared world-model death clips; bodies hold the last frame until round end.
     deaths:Vec<Clip>,
 }
@@ -185,6 +192,13 @@ fn item_graph(group:&str,kind:&str,id:&str)->String{
 // Valve splits the item catalog across multiple "items" sections. Read only
 // top-level item IDs with a model_player field pointing at an installed agent.
 fn agent_paths(catalog: &str) -> HashMap<u16, &str> {
+    model_paths(catalog, |path| path.starts_with("agents/models/tm_") || path.starts_with("agents/models/ctm_"))
+}
+/// Glove item definitions (econ "hands" items) to their arm models.
+fn glove_paths(catalog: &str) -> HashMap<u16, &str> {
+    model_paths(catalog, |path| path.starts_with("agents/models/shared/arms/glove_"))
+}
+fn model_paths(catalog: &str, accept: impl Fn(&str) -> bool) -> HashMap<u16, &str> {
     let mut paths = HashMap::new();
     let mut id = None;
     for line in catalog.lines() {
@@ -192,7 +206,7 @@ fn agent_paths(catalog: &str) -> HashMap<u16, &str> {
         let Some(key) = tokens.next() else { continue };
         match tokens.next() {
             None => id = key.parse::<u16>().ok(),
-            Some(path) if key == "model_player" && (path.starts_with("agents/models/tm_") || path.starts_with("agents/models/ctm_")) => {
+            Some(path) if key == "model_player" && accept(path) => {
                 if let Some(def) = id.take() { paths.insert(def, path); }
             }
             _ => {}
@@ -254,12 +268,14 @@ impl Assets{
             let model=agent_model(a.read(path)?)?;
             let body=buffers.append(a,&model,Some(&world.rig),textures,|s|s.starts_with("thirdperson_"))?;
             let hands=buffers.append(a,&model,Some(&view.rig),textures,|s|s.starts_with("firstperson_"))?;
-            Ok(Agent{body,hands})
+            let sleeves=buffers.append(a,&model,Some(&view.rig),textures,|s|s=="firstperson_sleeves").ok();
+            Ok(Agent{body,hands,sleeves})
         };
         let agents=[agent("agents/models/tm_phoenix/tm_phoenix.vmdl")?,
                     agent("agents/models/ctm_sas/ctm_sas.vmdl")?];
         // The GL map and its immutable buffers are shared across demo opens.
         let mut custom = HashMap::new();
+        let mut gloves = HashMap::new();
         if let Ok(bytes) = a.pak.read_file(&a.src,"scripts/items/items_game.txt") {
             let catalog = String::from_utf8_lossy(&bytes);
             let mut unique = HashMap::new();
@@ -278,8 +294,21 @@ impl Assets{
                     Err(e) => eprintln!("Agent {id} ({path}) unavailable: {e}"),
                 }
             }
+            // Equipped gloves replace the agent's default first-person gloves. The default
+            // T and CT gloves (5028, 5029) keep each agent's own.
+            for (id,path) in glove_paths(&catalog) {
+                if matches!(id,5028|5029) { continue }
+                let mut load=||->Result<Mesh>{
+                    let model=agent_model(a.read(path)?)?;
+                    buffers.append(a,&model,Some(&view.rig),textures,|s|s=="viewmodel")
+                };
+                match load() {
+                    Ok(mesh) => {gloves.insert(id,mesh);}
+                    Err(e) => eprintln!("Gloves {id} ({path}) unavailable: {e}"),
+                }
+            }
         }
-        eprintln!("Loaded {} custom agents",custom.len());
+        eprintln!("Loaded {} custom agents, {} gloves",custom.len(),gloves.len());
         let main=a.kv("animation/graphs/worldmodel/worldmodel.vnmgraph")?;
         let base=strings(&main,"m_resources");
         let mut items=HashMap::new();
@@ -337,7 +366,7 @@ impl Assets{
             a.kv(&path).and_then(|v|Clip::parse(&v,world.rig.names.len())).map_err(|e|eprintln!("Skipping {path}: {e:#}")).ok()
         }).collect::<Vec<_>>();
         eprintln!("{} death clips",deaths.len());
-        Ok(Assets{buffers,library:Library{world,view,agents,custom,movement,items,deaths}})
+        Ok(Assets{buffers,library:Library{world,view,agents,custom,gloves,movement,items,deaths}})
     }
 }
 impl Library{
@@ -374,7 +403,8 @@ impl Library{
         }
         cues.sort_by_key(|cue| cue.tick);
     }
-    pub fn draws(&self,d:&Demo,t:f32,poses:&[Option<Pose>],pov:Option<usize>,eye:Vec3)->Vec<Draw>{
+    /// `observed`: the spectated player, who gets no X-ray glow even in a free camera (as in CS2).
+    pub fn draws(&self,d:&Demo,t:f32,poses:&[Option<Pose>],pov:Option<usize>,observed:Option<usize>,eye:Vec3)->Vec<Draw>{
         let mut draws=Vec::with_capacity(2*poses.len());
         let tick=t as i32;
         let recent=d.shots.partition_point(|s|s.0<=tick);
@@ -401,7 +431,14 @@ impl Library{
                 }
                 globals=skel.rig.global(&pose);
                 base=Mat4::IDENTITY;
-                draws.push(agent.hands.draw(base,&globals,true));
+                let gloves=d.tracks[i].gloves[p.ct as usize];
+                match (self.gloves.get(&gloves),&agent.sleeves){
+                    (Some(g),Some(sleeves))=>{
+                        draws.push(sleeves.draw(base,&globals,true));
+                        draws.push(g.draw(base,&globals,true));
+                    }
+                    _=>draws.push(agent.hands.draw(base,&globals,true)),
+                }
             }else{
                 let yaw=p.yaw.to_radians();
                 let speed=Vec2::from_angle(-yaw).rotate(Vec2::from(p.velocity));
@@ -427,6 +464,12 @@ impl Library{
             if let Some(item)=item{
                 let secondary=action.and_then(|(a,f)|a.secondary.as_ref().map(|(r,c)|r.global(&c.pose(f)))).unwrap_or_default();
                 draws.push(item.mesh.draw(base*globals[skel.slot],&secondary,first));
+            }
+            if !first && Some(i)!=observed{
+                // CS2 X-ray edge colors measured at the silhouette (1600x900 reference frames).
+                let glow=if p.ct{[0.745,0.898,0.996]}else{[1.,0.89,0.56]};
+                let n=draws.len();
+                for d in &mut draws[n-1-item.is_some() as usize..]{d.glow=Some(glow);}
             }
         }
         self.bodies(d,t,poses,&mut draws);

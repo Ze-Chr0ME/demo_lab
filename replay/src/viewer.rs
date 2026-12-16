@@ -12,9 +12,13 @@ use glam::{Mat4, Vec3};
 mod hud;
 #[path = "stats.rs"]
 mod stats;
+#[path = "overlay.rs"]
+mod overlay;
 pub use hud::init as init_hud;
 use std::{sync::Arc, time::Instant};
 
+/// CS2 keeps the death cam this long before switching to a living player (reference area5/death).
+const DEATH_HOLD: f32 = 3.8;
 pub const ACCENT: Color = Color::from_rgb(99, 228, 203);
 const CT: Color = Color::from_rgb(119, 193, 255);
 const T: Color = Color::from_rgb(255, 185, 101);
@@ -55,6 +59,8 @@ pub struct Viewer {
     impacts: Vec<crate::impacts::Impact>,
     clouds: Vec<crate::smoke::Cloud>,
     shots: Option<Shots>,
+    /// Per flight: thrower side (CT) and first tick.
+    trail_sides: std::collections::HashMap<i32, (bool, i32)>,
 }
 /// DUST_SHOTS=<dir> with DUST_SHOT_TICKS=a,b,c: paused screenshots at fixed ticks, then exit.
 struct Shots {
@@ -132,6 +138,7 @@ impl Viewer {
             zoom_cuts.sort_by_key(|&(_, tick)| tick);
         }
         Self {
+            trail_sides: overlay::trail_sides(&d),
             impacts: vec![],
             clouds: vec![],
             hud_ready: false,
@@ -287,6 +294,37 @@ impl Viewer {
                 ctx.request_repaint()
             }
         }
+    }
+    /// CS2 death cam: after the spectated player dies the camera stays at their last eye
+    /// position and angles, without the viewmodel, and the body falls in front of it.
+    /// Returns that pose and the seconds since death, within the current round.
+    fn death_cam(&self) -> Option<(Pose, f32)> {
+        const DEATH_CAM_BACK: f32 = 50.;
+        let track = &self.d.tracks[self.player];
+        if track.at(self.t).is_some_and(|p| p.hp > 0) {
+            return None;
+        }
+        let i = track.poses.partition_point(|p| p.tick as f32 <= self.t);
+        let last = track.poses[..i].iter().rev().find(|p| p.hp > 0)?;
+        if last.tick < self.d.rounds[self.d.round_at(self.t)].start {
+            return None;
+        }
+        let mut p = *last;
+        // The demo keeps recording the dead pawn's view angles: CS2's death cam turns with
+        // their yaw (the pitch stays near level, below).
+        if let Some(now) = track.at(self.t) {
+            p.yaw = now.yaw;
+        }
+        p.scoped = false;
+        p.punch = None;
+        p.fov = 90.;
+        // CS2 pulls the camera back behind the falling body at eye height, nearly level
+        // (area5/death 13690: the torso fills a third of the width, the far door sits just
+        // above the center).
+        let flat = glam::Vec2::from_angle(p.yaw.to_radians()) * DEATH_CAM_BACK;
+        p.xyz = [p.xyz[0] - flat.x, p.xyz[1] - flat.y, p.xyz[2]];
+        p.pitch = 5.;
+        Some((p, (self.t - last.tick as f32) / self.d.hz))
     }
     /// POV damage intensity in [0, 1], decaying over `secs`.
     fn hurt(&self, secs: f32) -> f32 {
@@ -522,8 +560,10 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
         if let Some(cap) = self.cap {
             let wait = 1. / cap - self.last.elapsed().as_secs_f32();
             if wait > 0. {
+                // Measure the real sleep: Windows often oversleeps, and that must not count as work.
+                let before = Instant::now();
                 std::thread::sleep(std::time::Duration::from_secs_f32(wait));
-                self.slept = wait;
+                self.slept = before.elapsed().as_secs_f32();
             }
         }
         hud::setup(ctx, &mut self.hud_ready, &mut self.textures);
@@ -736,6 +776,7 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
             && self.free.is_none()
             && self.playing
             && poses[self.player].is_none_or(|p| p.hp == 0)
+            && self.death_cam().is_none_or(|(_, age)| age > DEATH_HOLD)
         {
             self.switch(1)
         }
@@ -749,7 +790,8 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                     p.yaw -= res.drag_delta().x * 0.2;
                     p.pitch = (p.pitch + res.drag_delta().y * 0.2).clamp(-89., 89.);
                 }
-                let Some(p) = self.free.or(poses[self.player]) else {
+                let dead = if self.free.is_none() { self.death_cam() } else { None };
+                let Some(p) = self.free.or(dead.map(|d| d.0)).or(poses[self.player]) else {
                     ui.painter().text(
                         rect.center(),
                         Align2::CENTER_CENTER,
@@ -768,7 +810,7 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                 let vp = Mat4::perspective_rh_gl(vfov, rect.aspect_ratio(), 1.5, 11000.) * camera;
                 let mut dynamic = Vec::with_capacity(3);
                 let smokes = crate::smoke::frame(&self.d, &self.clouds, self.t);
-                let draws=renderer.models.draws(&self.d,self.t,&poses,self.free.is_none().then_some(self.player),eye);
+                let draws=renderer.models.draws(&self.d,self.t,&poses,(self.free.is_none() && dead.is_none()).then_some(self.player),Some(self.player),eye);
                 // Fill only untouched depth pixels with a horizon gradient.
                 let slope = (vfov * 0.5).tan() * forward.truncate().length();
                 for [x, y] in [[-1., -1.], [3., -1.], [-1., 3.]] {
@@ -793,7 +835,10 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                             * camera,
                         hands_model: Mat4::from_translation(eye)
                             * Mat4::from_rotation_z(p.yaw.to_radians())
-                            * Mat4::from_rotation_y(p.pitch.to_radians()),
+                            * Mat4::from_rotation_y(p.pitch.to_radians())
+                            // CS2 default viewmodel_presetpos 1: viewmodel_offset_x 2.5, y 0, z -1.5
+                            // (right, forward, up), here as forward, left, up.
+                            * Mat4::from_translation(Vec3::new(0., -2.5, -1.5)),
                         sync_gpu: self.bench.is_some(),
                         smokes,
                         sprites: {
@@ -808,8 +853,15 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                     },
                 );
                 let paint = ui.painter();
-                let m = rect.center();
+                self.trails(paint, rect, vp);
+                self.tags(ui, rect, vp, eye, &poses);
+                // CS2 marks hits with a red glow on the attacker's side only (no full frame),
+                // also during the death cam.
                 if self.free.is_none() {
+                    self.damage_indicator(paint, rect, &p);
+                }
+                let m = rect.center();
+                if self.free.is_none() && dead.is_none() {
                     let alpha = self
                         .d
                         .flashes
@@ -827,13 +879,6 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                         .unwrap_or(0);
                     if alpha > 0 {
                         paint.rect_filled(rect, 0., Color::from_white_alpha(alpha));
-                    }
-                    // Taking damage: red edges that fade over half a second.
-                    let hurt = self.hurt(0.5);
-                    if hurt > 0.01 {
-                        for (w, a) in [(rect.height() * 0.09, 0.55), (rect.height() * 0.04, 0.8)] {
-                            paint.rect_stroke(rect.shrink(w * 0.5), 0., Stroke::new(w, Color::from_rgba_unmultiplied(170, 10, 10, (hurt * a * 255.) as u8)));
-                        }
                     }
                     if p.scoped {
                         let radius = rect.height() * 0.49;
@@ -912,8 +957,11 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
         self.t = tick.clamp(first, self.d.end());
         self.playing = false;
         self.free = s.cam;
-        // DUST_SHOT_CINEMA=1 hides the viewer's own bars, like CS2 with demo_ui_mode 0.
-        self.clean = std::env::var_os("DUST_SHOT_CINEMA").is_some();
+        // DUST_SHOT_CINEMA=1 hides the viewer's own bars but keeps the match HUD, like CS2
+        // with demo_ui_mode 0.
+        if std::env::var_os("DUST_SHOT_CINEMA").is_some() {
+            self.transport = false;
+        }
         *frames += 1;
         let ready = self.hud_ready && hud::font_ready();
         if !*requested && ready && *frames > 8 {
@@ -932,6 +980,7 @@ mod tests {
             .map(|id| Track {
                 id,
                 name: id.to_string(),
+                gloves: [0; 2],
                 poses: vec![Pose {
                     tick: 120,
                     eye: 64.,
@@ -943,6 +992,8 @@ mod tests {
         let rounds = (1..=2)
             .map(|num| Round {
                 agents: Default::default(),
+                colors: Default::default(),
+                clans: Default::default(),
                 num,
                 start: num * 100,
                 live: num * 100 + 20,

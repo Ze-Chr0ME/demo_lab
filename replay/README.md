@@ -97,6 +97,13 @@ otherwise a ray from the player's recorded aim. The fallback misses spread and p
 Hit spray and nearby stains follow damage events. Punch recovery, damage shake
 and the scope mask are approximations.
 
+**Spectator overlays.** As in CS2's demo spectator view, living players glow in their team color
+through walls, with hidden parts darkened, and carry a tag with weapon icon, name and health.
+Grenades leave a thin trajectory trail in the thrower's team color for 2.5 s. A hit shows a red glow
+on the screen edge facing the attacker. After the spectated player dies, the camera holds their
+last eye position, turning with their recorded view, for 3.8 s before Follow alive switches.
+First-person arms wear the player's recorded gloves, without paint kits.
+
 **Lighting.** The map combines baked irradiance and sun shadows with material normals
 and roughness. An ACES-like curve uses the global post-process white point and a fixed
 exposure within the map's range. Distance fog uses the map's cubemap fog settings. Players, arms, bodies and items get a sun shadow map: a static map depth
