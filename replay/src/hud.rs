@@ -706,7 +706,7 @@ impl Viewer {
                 continue;
             }
             let me_ = self.free.is_none() && i == self.player;
-            let col = if me_ { Color::WHITE } else if q.ct { Color::from_rgb(30, 210, 255) } else { Color::from_rgb(255, 221, 35) };
+            let col = if q.ct { Color::from_rgb(30, 210, 255) } else { Color::from_rgb(255, 221, 35) };
             if q.hp == 0 {
                 let k = 2.5 * l.k;
                 for dir in [vec2(1., 1.), vec2(1., -1.)] {
@@ -716,12 +716,12 @@ impl Viewer {
             }
             let size = vec2(9.2, 9.2) * l.k;
             if me_ {
-                // The spectated player's view cone.
+                // The spectated player's view cone: short and wide on CS2's radar.
                 let mut m = egui::Mesh::default();
-                m.colored_vertex(c, Color::from_white_alpha(110));
+                m.colored_vertex(c, Color::from_white_alpha(170));
                 for j in 0..=12 {
-                    let a = (-q.yaw - 45. + 90. * j as f32 / 12.).to_radians();
-                    m.colored_vertex(c + egui::Vec2::angled(a) * 22. * l.k, Color::TRANSPARENT);
+                    let a = (-q.yaw - 55. + 110. * j as f32 / 12.).to_radians();
+                    m.colored_vertex(c + egui::Vec2::angled(a) * 15. * l.k, Color::TRANSPARENT);
                     if j > 0 {
                         m.add_triangle(0, j, j + 1);
                     }
@@ -733,6 +733,10 @@ impl Viewer {
                 Image::new((tex.id(), size)).tint(col).rotate((90. - q.yaw).to_radians(), vec2(0.5, 0.5)).paint_at(ui, Rect::from_center_size(c, size));
             } else {
                 paint.circle_filled(c, size.x / 2., col);
+            }
+            if me_ {
+                // Team-coloured like the others, ringed in white.
+                paint.circle_stroke(c, size.x / 2. + 0.6 * l.k, Stroke::new(1.3 * l.k, Color::WHITE));
             }
             let num = ((n + 1) % 10).to_string();
             l.typer.paint(ui, Face::Bold, 4. * l.k, &num, c, Align2::CENTER_CENTER, Color::from_rgb(20, 30, 40));
