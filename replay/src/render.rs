@@ -596,7 +596,11 @@ impl Renderer {
                     vao,
                 }
             };
-            let smoke = smoke::Pass::new(g, world.smoke)?;
+            let smoke = smoke::Pass::new(
+                g,
+                world.smoke,
+                [world.lighting.exposure, world.lighting.white],
+            )?;
             let sprites = {
                 let program = link(g, SPRITE_VERT, SPRITE_FRAG)?;
                 let vao = g.create_vertex_array().map_err(anyhow::Error::msg)?;

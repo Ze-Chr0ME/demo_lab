@@ -14,11 +14,18 @@ uniform float team;
 uniform int hole_count,shot_count;
 uniform vec4 holes[4],tunnels[8];
 out vec4 finalColor;
+// GRADE
+// Linear radiance fitted to the street, mid doors and B tunnel clips.
+// The sand tint dissipates while the sky contribution stays neutral.
+const vec3 ambient_color=vec3(.69,.60,.59);
+const vec3 sun_color=vec3(.30,.25,.24);
+const vec3 early_tint=vec3(1.23,1.,.66);
 
-float rangeAt(vec3 p) {
+vec2 fieldAt(vec3 p) {
     vec3 uv=(p-vec3(0,0,4))/(vec3(textureSize(arrival,0))*16.)+0.5;
-    return textureLod(arrival,uv,0.).r*255.;
+    return textureLod(arrival,uv,0.).rg*vec2(255.,1.);
 }
+float rangeAt(vec3 p) { return fieldAt(p).x; }
 
 float gaps(vec3 p,float n) {
     float density=1.;
@@ -69,7 +76,8 @@ void main(){
     float tint=(1.-team)*(1.-smoothstep(8.,16.,age));
     for(int i=0;i<122 && t<stop && T>.02;i++){
         vec3 p=ro+rd*t;
-        float range=rangeAt(p);
+        vec2 f=fieldAt(p);
+        float range=f.x;
         float edge=spread-range;
         // Nothing is visible more than 40 units outside the wavefront. The
         // range field grows at most ~2 per unit, so skip half the margin.
@@ -95,14 +103,19 @@ void main(){
             float highZ=clamp(z/146.,0.,1.);
             float v=rangeAt(p+sun*36.);
             float sunlit=smoothstep(-52.,18.,v-spread+18.*n);
+            // The flattened cloud's side facing away from the sun is in its
+            // own shadow.
+            vec3 normal=normalize(vec3(p.xy,(z-30.)*.8));
+            sunlit*=smoothstep(-.2,.6,dot(normal,sun));
             vec3 coord=(static_light*vec4(p+center,1.)).xyz*.5+.5;
             sunlit*=textureLod(statics,vec3(coord.xy,coord.z-.0006),0.);
-            float sky=lighting.x*(.85+.36*highZ+.064*n);
-            sky*=1.-lighting.z*.48*smoothstep(38.,138.,edge);
-            vec3 indirect=mix(vec3(.94,.85,.82),vec3(.94,.98,1.04),highZ);
-            vec3 direct=vec3(1.,.88,.75);
-            vec3 color=sky*indirect+lighting.y*direct*sunlit*(.84+.16*n);
-            color*=mix(vec3(1.),vec3(1.075,.975,.815),tint);
+            // Ambient: sky visibility, darker undersides and interior.
+            vec3 sky=.93*f.y+.07*vec3(1.1,.9,.65);
+            float amb=(.47+.53*highZ+.06*n)*(lighting.x/.6);
+            amb*=1.-lighting.z*.48*smoothstep(38.,138.,edge);
+            vec3 lin=ambient_color*sky*amb
+                    +sun_color*(lighting.y/.35)*sunlit*(.84+.16*n);
+            vec3 color=grade(lin*mix(vec3(1.),early_tint,tint));
             acc+=T*(1.-k)*color;
             T*=k;
         }

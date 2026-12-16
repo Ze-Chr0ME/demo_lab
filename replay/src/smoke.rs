@@ -104,6 +104,71 @@ fn flood(pos: Vec3, map: &Surfaces) -> Vec<u8> {
     cost
 }
 
+// Fraction of the sky hemisphere seen from each voxel, cosine weighted.
+// Ambient light inside tunnels and narrow streets is much darker than in
+// the open. Cast on every fourth voxel and interpolate.
+fn sky(pos: Vec3, map: &Surfaces) -> Vec<u8> {
+    const RAYS: usize = 32;
+    let dirs: Vec<Vec3> = (0..RAYS)
+        .map(|i| {
+            let u = (i as f32 + 0.5) / RAYS as f32;
+            let r = u.sqrt();
+            let a = i as f32 * 2.399_963;
+            Vec3::new(r * a.cos(), r * a.sin(), (1. - u).sqrt()).normalize()
+        })
+        .collect();
+    let origin = pos + Vec3::Z * 4. - SOURCE.as_vec3() * STEP;
+    let coarse = (SIZE - 1) / 4 + 1;
+    let at = |c: IVec3| ((c.z * coarse.y + c.y) * coarse.x + c.x) as usize;
+    let mut seen = vec![0f32; (coarse.x * coarse.y * coarse.z) as usize];
+    for z in 0..coarse.z {
+        for y in 0..coarse.y {
+            for x in 0..coarse.x {
+                let c = IVec3::new(x, y, z);
+                let p = origin + (c * 4).as_vec3() * STEP;
+                let open = dirs
+                    .iter()
+                    .filter(|&&d| map.cast(p, d, 1500.).is_none())
+                    .count();
+                seen[at(c)] = open as f32 / RAYS as f32;
+            }
+        }
+    }
+    let mut out = vec![0u8; N];
+    for z in 0..SIZE.z {
+        for y in 0..SIZE.y {
+            for x in 0..SIZE.x {
+                let f = Vec3::new(x as f32, y as f32, z as f32) / 4.;
+                let lo = f.floor().as_ivec3().min(coarse - 1);
+                let hi = (lo + 1).min(coarse - 1);
+                let w = f - lo.as_vec3();
+                let mut v = 0.;
+                for k in 0..8 {
+                    let pick = |bit: i32, a: i32, b: i32| if k >> bit & 1 == 1 { b } else { a };
+                    let c = IVec3::new(
+                        pick(0, lo.x, hi.x),
+                        pick(1, lo.y, hi.y),
+                        pick(2, lo.z, hi.z),
+                    );
+                    let wx = if k & 1 == 1 { w.x } else { 1. - w.x };
+                    let wy = if k >> 1 & 1 == 1 { w.y } else { 1. - w.y };
+                    let wz = if k >> 2 & 1 == 1 { w.z } else { 1. - w.z };
+                    v += seen[at(c)] * wx * wy * wz;
+                }
+                out[index(IVec3::new(x, y, z))] = (v * 255.).round() as u8;
+            }
+        }
+    }
+    out
+}
+
+/// Interleaved RG8 voxels: arrival range, sky visibility.
+fn field(pos: Vec3, map: &Surfaces) -> Arc<[u8]> {
+    let range = flood(pos, map);
+    let sky = sky(pos, map);
+    range.iter().zip(&sky).flat_map(|(&r, &s)| [r, s]).collect()
+}
+
 struct Shot {
     tick: i32,
     start: Vec3,
@@ -189,7 +254,7 @@ pub fn prepare(d: &Demo, map: &Surfaces) -> Vec<Cloud> {
         .filter(|(_, e)| e.smoke)
         .map(|(effect, e)| Cloud {
             effect,
-            field: flood(e.pos.into(), map).into(),
+            field: field(e.pos.into(), map),
             shots: shots(d, e, map),
             ct: thrower_ct(d, e),
         })
@@ -393,6 +458,25 @@ mod tests {
         let around = flood(Vec3::ZERO, &wall(40.));
         assert!(around[p] > 48 && around[p] < 255);
     }
+    #[test]
+    fn sky_visibility_distinguishes_a_roof_from_open_air() {
+        let vertices = [
+            [-2000., -2000.],
+            [2000., -2000.],
+            [2000., 2000.],
+            [-2000., 2000.],
+        ]
+        .map(|[x, y]| Vertex {
+            xyz: [x, y, 80.],
+            ..bytemuck::Zeroable::zeroed()
+        });
+        let roof = Surfaces::build(&vertices, &[0, 1, 2, 2, 3, 0], vec![0; 4], vec!["Concrete"]);
+        let rg = field(Vec3::ZERO, &roof);
+        assert_eq!(rg.len(), 2 * N);
+        assert_eq!(&rg[2 * index(SOURCE)..][..2], &[0, 0]);
+        assert_eq!(rg[2 * index(SOURCE + IVec3::Z * 8) + 1], 255);
+    }
+
     #[test]
     fn initial_pop_and_slow_spread() {
         assert_eq!(spread(0.6), 0.);

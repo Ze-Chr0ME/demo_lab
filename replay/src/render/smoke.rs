@@ -67,10 +67,15 @@ pub(super) struct Pass {
 }
 
 impl Pass {
-    pub(super) unsafe fn new(g: &gl::Context, mat: Material) -> Result<Self> {
+    pub(super) unsafe fn new(g: &gl::Context, mat: Material, tone: [f32; 2]) -> Result<Self> {
         unsafe {
-            let program = link(g, SMOKE_VERT, include_str!("smoke.frag"))?;
+            let program = link(
+                g,
+                SMOKE_VERT,
+                &include_str!("smoke.frag").replace("// GRADE", super::GRADE),
+            )?;
             g.use_program(Some(program));
+            g.uniform_2_f32_slice(g.get_uniform_location(program, "tone").as_ref(), &tone);
             for (name, value) in [
                 ("lighting", mat.lighting),
                 ("scales", mat.scales),
@@ -114,12 +119,12 @@ impl Pass {
             g.tex_image_3d(
                 gl::TEXTURE_3D,
                 0,
-                gl::R8 as i32,
+                gl::RG8 as i32,
                 SIZE.x,
                 SIZE.y,
                 SIZE.z,
                 0,
-                gl::RED,
+                gl::RG,
                 gl::UNSIGNED_BYTE,
                 None,
             );
@@ -333,7 +338,7 @@ impl Pass {
                         SIZE.x,
                         SIZE.y,
                         SIZE.z,
-                        gl::RED,
+                        gl::RG,
                         gl::UNSIGNED_BYTE,
                         gl::PixelUnpackData::Slice(&m.field),
                     );
