@@ -134,7 +134,7 @@ pub(super) fn font_ready() -> bool {
     let font = FONT.load(Relaxed) == 2 || ASSETS.get().is_some_and(|a| a.font.is_none());
     font && hudinfo::get().is_some() && AVATARS.load(Relaxed)
 }
-fn font(size: f32) -> FontId {
+pub(super) fn font(size: f32) -> FontId {
     let named = FONT.load(std::sync::atomic::Ordering::Relaxed) == 2;
     FontId::new(size, if named { FontFamily::Name("hud".into()) } else { FontFamily::Proportional })
 }
@@ -146,7 +146,7 @@ fn lang() -> Option<&'static assets::Lang> {
     ASSETS.get().map(|a| &a.lang)
 }
 /// Equipment icon for a demo item name.
-fn item_icon(item: &str) -> Option<ImageSource<'static>> {
+pub(super) fn item_icon(item: &str) -> Option<ImageSource<'static>> {
     let name = match item {
         "m4a4" => "m4a1",
         "p2000" => "hkp2000",
@@ -159,7 +159,7 @@ fn item_icon(item: &str) -> Option<ImageSource<'static>> {
     icon(name).or_else(|| item.starts_with("knife").then(|| icon("knife")).flatten())
 }
 /// Draws an icon scaled to `height`, keeping its aspect, anchored at `at`. Returns its width.
-fn paint_icon(ui: &Ui, src: Option<ImageSource<'static>>, at: Pos2, align: Align2, height: f32, tint: Color) -> f32 {
+pub(super) fn paint_icon(ui: &Ui, src: Option<ImageSource<'static>>, at: Pos2, align: Align2, height: f32, tint: Color) -> f32 {
     let Some(src) = src else { return 0. };
     let img = Image::new(src).tint(tint);
     let size = img.load_and_calc_size(ui, vec2(height * 8., height)).unwrap_or(vec2(height, height));

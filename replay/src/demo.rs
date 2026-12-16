@@ -59,6 +59,9 @@ pub struct Track {
     pub id: u64,
     pub name: String,
     pub poses: Vec<Pose>,
+    /// Equipped glove item definition per side (T, CT), 0 for the agent's default gloves.
+    #[serde(default)]
+    pub gloves: [u16; 2],
 }
 impl Track {
     pub fn at(&self, t: f32) -> Option<Pose> {
@@ -92,6 +95,12 @@ impl Track {
 pub struct Round {
     /// Controller SteamID to character item definition at freeze end (can change at halftime).
     pub agents: HashMap<u64, u16>,
+    /// Controller SteamID to competitive teammate colour (`m_iCompTeammateColor`, 0..4) at freeze end.
+    #[serde(default)]
+    pub colors: HashMap<u64, i8>,
+    /// Controller SteamID to clan tag (`m_szClan`) at freeze end, for the spectator name tags.
+    #[serde(default)]
+    pub clans: HashMap<u64, String>,
     pub num: i32,
     pub start: i32,
     pub live: i32,
@@ -245,20 +254,32 @@ impl Extend<PlayerState> for Segment {
     }
 }
 
-fn agents_at(parser: &Parser, tick: i32) -> Result<HashMap<u64, u16>> {
+type Controllers = (HashMap<u64, u16>, HashMap<u64, i8>, HashMap<u64, String>);
+/// Each controller's character, competitive teammate colour and clan tag at `tick`.
+fn agents_at(parser: &Parser, tick: i32) -> Result<Controllers> {
     let ctx = parser.parse_to_tick(tick)?;
-    let mut agents = HashMap::new();
+    let (mut agents, mut colors, mut clans) = (HashMap::new(), HashMap::new(), HashMap::new());
     if let Some(schema) = ctx.serializers().get("CCSPlayerController") {
         let steam = schema.resolve_field_key("m_steamID");
         let character = schema.resolve_field_key("m_nPawnCharacterDefIndex");
+        let color = schema.resolve_field_key("m_iCompTeammateColor");
+        let clan = schema.resolve_field_key("m_szClan");
         for (_, entity) in ctx.entities().iter().filter(|(_,e)| e.class_name.as_ref() == "CCSPlayerController") {
-            if let Some(id) = entity.get_u64(steam).filter(|id| *id != 0)
-                && let Ok(def @ 1..=65534) = u16::try_from(entity.get_u32(character)) {
+            let Some(id) = entity.get_u64(steam).filter(|id| *id != 0) else { continue };
+            if let Ok(def @ 1..=65534) = u16::try_from(entity.get_u32(character)) {
                 agents.insert(id, def);
+            }
+            if let Some(k) = color.filter(|k| entity.fields.contains_key(k))
+                && let Ok(c @ 0..=4) = i8::try_from(entity.get_i64(Some(k)))
+            {
+                colors.insert(id, c);
+            }
+            if let Some(tag) = entity.get_string(clan).filter(|t| !t.trim().is_empty()) {
+                clans.insert(id, tag);
             }
         }
     }
-    Ok(agents)
+    Ok((agents, colors, clans))
 }
 fn event_position(event: &awpy::GameEvent) -> Option<[f32;3]> {
     let get = |key| event.keys.iter().find(|(k,_)| k==key)?.1.parse::<f32>().ok();
@@ -273,7 +294,7 @@ impl Demo {
             use std::hash::{DefaultHasher, Hash, Hasher};
             let mut h = DefaultHasher::new();
             (path.canonicalize().ok(), meta.len(), meta.modified().ok()).hash(&mut h);
-            d.cache_dir().join(format!("v12-{:016x}.bin", h.finish()))
+            d.cache_dir().join(format!("v15-{:016x}.bin", h.finish()))
         });
         if let Some(file) = &cache
             && let Ok(raw) = fs::read(file)
@@ -299,8 +320,11 @@ impl Demo {
             .map(|r| {
                 let start = r.start_tick.or(r.freeze_end_tick).unwrap_or_default();
                 let live = r.freeze_end_tick.unwrap_or(start);
+                let (agents, colors, clans) = agents_at(&parser, live).unwrap_or_default();
                 Round {
-                    agents: agents_at(&parser, live).unwrap_or_default(),
+                    agents,
+                    colors,
+                    clans,
                     num: r.round_num,
                     start,
                     live,
@@ -478,6 +502,7 @@ impl Demo {
                         id,
                         name,
                         poses: vec![],
+                        gloves: [0; 2],
                     })
                     .poses
                     .append(&mut rows);
@@ -663,6 +688,7 @@ mod tests {
         Track {
             id: 1,
             name: String::new(),
+            gloves: [0; 2],
             poses: vec![
                 Pose {
                     tick: 120,

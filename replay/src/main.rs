@@ -4,6 +4,7 @@ mod anim;
 mod models;
 mod demo;
 mod hudinfo;
+mod glow;
 mod render;
 mod sound;
 mod surfaces;
