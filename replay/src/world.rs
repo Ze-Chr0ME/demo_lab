@@ -1,4 +1,6 @@
 mod cache;
+mod skybox;
+pub use skybox::Skybox;
 pub(crate) mod probes;
 use anyhow::{Context, Result, ensure};
 use glam::{Mat4, Vec3, Vec4};
@@ -43,6 +45,7 @@ pub struct World {
     pub sun: Lightmap,
     /// Dust II's sky: a BC6H cube map, level 0, six faces back to back (None if unreadable).
     pub sky: Option<Lightmap>,
+    pub skybox: Option<Skybox>,
     pub flames: Option<Flames>,
 }
 
@@ -209,8 +212,8 @@ impl Archive {
         }
         Ok(Texture::parse(&bytes)?)
     }
-    fn light(&self, name: &str, fmt: PixelFormat) -> Result<Lightmap> {
-        let tex = self.texture(&format!("maps/de_dust2/lightmaps/{name}.vtex"))?;
+    fn light(&self, root: &str, name: &str, fmt: PixelFormat) -> Result<Lightmap> {
+        let tex = self.texture(&format!("{root}/lightmaps/{name}.vtex"))?;
         ensure!(tex.format() == fmt, "Unexpected {name} encoding");
         // Full resolution: half-size irradiance bleeds light into corners and
         // flattens the contact shadows CS2 shows.
@@ -454,6 +457,7 @@ pub(crate) fn surface(archive: &Archive, path: &str, textures: &mut Vec<String>,
     // Atmospheric particle cards and light shafts only make sense with
     // Source's depth-fading pass. Drawing them opaque would obscure the match.
     if m.shader == "csgo_effects.vfx"
+        || (m.shader == "csgo_unlitgeneric.vfx" && m.int("F_BLEND_MODE") == 4)
         || m.shader.contains("sky")
         || m.shader.contains("decal")
         || m.shader.contains("overlay")
@@ -650,17 +654,15 @@ impl Geometry {
     }
 }
 impl World {
-    fn decode_mesh(a: &Archive, data: impl Fn(&str) -> Result<Value>) -> Result<cache::Mesh> {
-        let world = data("vwrld_c")?;
+    fn decode_mesh(a: &Archive, world: &Value, node: &Value, mut textures: Vec<String>) -> Result<cache::Mesh> {
         let scale = world
             .get("m_worldLightingInfo")
             .and_then(|v| array(v, "m_vLightmapUvScale").first())
             .and_then(Value::as_f64)
             .unwrap_or(1.) as f32;
-        let placements = placements(&data("vwnod_c")?);
+        let placements = placements(node);
         let mut geometry = Geometry::default();
         let mut materials = HashMap::new();
-        let mut textures = vec![];
         for (name, instances) in placements {
             let bytes = a.read(&name).with_context(|| name.clone())?;
             let model = Model::read(&Resource::parse(&bytes)?)?;
@@ -710,7 +712,7 @@ impl World {
                 eprintln!("Map geometry cache loaded in {:.2?}", now.elapsed());
                 (m, false)
             }
-            None => (Self::decode_mesh(&a, &data)?, true),
+            None => (Self::decode_mesh(&a, &data("vwrld_c")?, &data("vwnod_c")?, Vec::new())?, true),
         };
         // Build the surface index independently of the models. On first load
         // overlap compression with both and avoid cloning the large buffers.
@@ -727,9 +729,11 @@ impl World {
             },
         );
         let models = models?;
-        let cache::Mesh { vertices, indices, batches, details, .. } = mesh;
-        let indirect = a.light("irradiance", PixelFormat::Bc6h)?;
-        let sun = a.light("direct_light_shadows", PixelFormat::Bc7)?;
+        let cache::Mesh { mut vertices, mut indices, batches, mut details, .. } = mesh;
+        let skybox = Skybox::load(dir, &mut vertices, &mut indices, &mut textures, &mut details)
+            .map_err(|e| eprintln!("Using sky texture alone: {e:#}")).ok();
+        let indirect = a.light("maps/de_dust2", "irradiance", PixelFormat::Bc6h)?;
+        let sun = a.light("maps/de_dust2", "direct_light_shadows", PixelFormat::Bc7)?;
         let entities = data("vents_c").ok();
         let mut lighting = Lighting::read(&a, entities.as_ref());
         let probes = entities.as_ref().and_then(|root| {
@@ -784,6 +788,7 @@ impl World {
             indirect,
             sun,
             sky,
+            skybox,
         })
     }
 }

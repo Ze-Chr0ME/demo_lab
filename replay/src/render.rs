@@ -539,7 +539,13 @@ struct Shadow {
     depth: gl::Texture,
     size: i32,
 }
+struct Skyline {
+    start: i32,
+    count: i32,
+    lighting: [gl::Texture; 2],
+}
 pub struct Renderer {
+    skyline: Option<Skyline>,
     grey: Grey,
     glow: crate::glow::Glow,
     sprites: Sprites,
@@ -718,16 +724,8 @@ impl Renderer {
             }
             let t = gl::TEXTURE_2D;
             let mut textures = [tiles; 3];
-            for (i, name, data, format) in [
-                (
-                    1,
-                    "irradiance",
-                    world.indirect,
-                    gl::COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT,
-                ),
-                (2, "shadows", world.sun, gl::COMPRESSED_RGBA_BPTC_UNORM),
-            ] {
-                textures[i] = create(t, name, i as u32)?;
+            let lightmap = |unit, name, data: crate::world::Lightmap, format| -> Result<_> {
+                let tex = create(t, name, unit)?;
                 g.tex_parameter_i32(t, gl::TEXTURE_MIN_FILTER, gl::LINEAR as i32);
                 for axis in [gl::TEXTURE_WRAP_S, gl::TEXTURE_WRAP_T] {
                     g.tex_parameter_i32(t, axis, gl::CLAMP_TO_EDGE as i32)
@@ -742,7 +740,20 @@ impl Renderer {
                     data.data.len() as i32,
                     &data.data,
                 );
-            }
+                Ok(tex)
+            };
+            let lighting = |irradiance, sun, format| -> Result<_> {
+                Ok([
+                    lightmap(1, "irradiance", irradiance, gl::COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT)?,
+                    lightmap(2, "shadows", sun, format)?,
+                ])
+            };
+            textures[1..].copy_from_slice(&lighting(world.indirect, world.sun, gl::COMPRESSED_RGBA_BPTC_UNORM)?);
+            let skyline = if let Some(s) = world.skybox {
+                Some(Skyline { start: s.start, count: s.count, lighting: lighting(s.indirect, s.sun, gl::COMPRESSED_RED_RGTC1)? })
+            } else {
+                None
+            };
             let skin = {
                 let program = lit_program(SKIN_VERT, SKIN_FRAG)?;
                 g.use_program(Some(program));
@@ -944,6 +955,7 @@ impl Renderer {
                 "Map upload failed ({err:#x}). OpenGL 4.2 with BPTC texture compression is required."
             );
             Ok(Arc::new(Self {
+                skyline,
                 grey,
                 glow: crate::glow::Glow::new(g, SKIN_VERT)?,
                 cameras: [program,skin.program].map(|p| g.get_uniform_location(p,"camera").unwrap()),
@@ -1182,23 +1194,14 @@ impl Renderer {
             g.clear_color(0.61, 0.79, 0.91, 1.);
             g.clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
             g.use_program(Some(self.program));
-            g.uniform_matrix_4_f32_slice(Some(&self.matrix), false, &v.vp.to_cols_array());
-            for (i, &tex) in self.textures.iter().enumerate() {
-                g.active_texture(gl::TEXTURE0 + i as u32);
-                g.bind_texture(
-                    if i == 0 {
-                        gl::TEXTURE_2D_ARRAY
-                    } else {
-                        gl::TEXTURE_2D
-                    },
-                    Some(tex),
-                );
-            }
-            g.bind_vertex_array(Some(self.map));
-            for b in visible {
-                g.draw_elements(gl::TRIANGLES, b.count, gl::UNSIGNED_INT, b.start * 4)
-            }
-            g.disable(gl::CULL_FACE);
+            g.active_texture(gl::TEXTURE0);
+            g.bind_texture(gl::TEXTURE_2D_ARRAY, Some(self.textures[0]));
+            let bind_lighting = |maps: &[gl::Texture]| {
+                for (i, &tex) in maps.iter().enumerate() {
+                    g.active_texture(gl::TEXTURE1 + i as u32);
+                    g.bind_texture(gl::TEXTURE_2D, Some(tex));
+                }
+            };
             g.bind_vertex_array(Some(self.people));
             g.bind_buffer(gl::ARRAY_BUFFER, Some(self.dynamic));
             g.buffer_data_u8_slice(
@@ -1206,7 +1209,32 @@ impl Renderer {
                 bytemuck::cast_slice(&v.dynamic),
                 gl::STREAM_DRAW,
             );
-            g.draw_arrays(gl::TRIANGLES, 0, v.dynamic.len() as i32);
+            // The first three vertices fill the sky. Draw the miniature world
+            // against it, then clear depth so it cannot cover playable geometry.
+            if let Some(s) = &self.skyline {
+                g.draw_arrays(gl::TRIANGLES, 0, 3);
+                let mut far = v.vp;
+                // Infinite far projection, near = 64. Preserve the exact view and FOV.
+                for i in 0..4 {
+                    let col = far.col_mut(i);
+                    col.z = col.w - if i == 3 { 128. } else { 0. };
+                }
+                g.uniform_matrix_4_f32_slice(Some(&self.matrix), false, &far.to_cols_array());
+                bind_lighting(&s.lighting);
+                g.bind_vertex_array(Some(self.map));
+                g.draw_elements(gl::TRIANGLES, s.count, gl::UNSIGNED_INT, s.start * 4);
+                g.clear(gl::DEPTH_BUFFER_BIT);
+            }
+            g.uniform_matrix_4_f32_slice(Some(&self.matrix), false, &v.vp.to_cols_array());
+            bind_lighting(&self.textures[1..]);
+            g.bind_vertex_array(Some(self.map));
+            for b in visible {
+                g.draw_elements(gl::TRIANGLES, b.count, gl::UNSIGNED_INT, b.start * 4)
+            }
+            g.disable(gl::CULL_FACE);
+            g.bind_vertex_array(Some(self.people));
+            let first = if self.skyline.is_some() { 3 } else { 0 };
+            g.draw_arrays(gl::TRIANGLES, first, v.dynamic.len() as i32 - first);
             if !v.draws.is_empty() || !v.sprites.is_empty() || !v.smokes.is_empty() {
                 if let Some((tex, _)) = &self.skin.probes {
                     g.active_texture(gl::TEXTURE8);
