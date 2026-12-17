@@ -1134,7 +1134,7 @@ mod tests {
         assert!(!obscured(201.));
         assert!(obscured(230.));
         assert!(!obscured(270.));
-        assert!(obscured(400.));
+        assert!(obscured(450.));
         assert!(!obscured(270.));
         assert!(obscured(199.));
     }
@@ -1157,8 +1157,9 @@ mod tests {
         let hit = channels(250.);
         assert_eq!(hit.len(), 1);
         assert_eq!(&hit[0][1][..3], &[400., 12., 0.]);
-        assert!(channels(265.)[0][0][3] < hit[0][0][3]);
-        assert!(channels(275.).is_empty());
+        assert_eq!(channels(265.)[0][0][3], hit[0][0][3]);
+        assert!(channels(280.)[0][0][3] < hit[0][0][3]);
+        assert!(channels(290.).is_empty());
         assert_eq!(channels(250.), hit);
     }
     #[test]

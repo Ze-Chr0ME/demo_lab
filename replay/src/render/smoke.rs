@@ -277,7 +277,7 @@ impl Pass {
             g.bind_texture(gl::TEXTURE_2D, Some(self.depth));
             // The cloud is low frequency. Accumulate all volumes into one
             // reduced target, then bilinearly composite premultiplied RGBA.
-            let (sw, sh) = ((w + 2) / 3, (h + 2) / 3);
+            let (sw, sh) = ((w + 1) / 2, (h + 1) / 2);
             let resized = cache.size != [w, h];
             if resized {
                 g.tex_image_2d(
