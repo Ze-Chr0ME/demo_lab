@@ -1,6 +1,6 @@
 use crate::world::{Batch, SIDE, Vertex, World};
 use crate::models::{Draw, Library, SkinVertex};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use eframe::{
     egui, egui_glow,
     glow::{self as gl, HasContext},
@@ -15,7 +15,10 @@ layout(location=2) in vec2 baked;
 layout(location=3) in vec4 tint;
 layout(location=4) in float layer;
 layout(location=5) in float normal_layer;
+layout(location=6) in vec4 blend;
 flat out float detail;
+flat out vec3 layers;
+out float paint;
 uniform mat4 vp;
 out vec3 texcoord;
 out vec2 light;
@@ -26,6 +29,8 @@ void main(){
     if(layer < -1900.) gl_Position=vec4(position,1.);
     local=position;
     detail=normal_layer;
+    layers=vec3(blend.xy-1.,blend.w/65535.);
+    paint=blend.z/65535.;
     texcoord=vec3(uv,layer);
     light=baked;
     color=tint;
@@ -49,15 +54,35 @@ vec3 effect_light(vec3 p,vec3 n){
     }
     return sum;
 }
-vec3 film(vec3 x){
-    return (x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14);
+uniform vec3 sunlight;
+uniform sampler3D correction;
+uniform float lut_size;
+uniform samplerCube sky;
+uniform bool has_sky;
+uniform float sky_gain;
+vec3 linearize(vec3 c){
+    return pow(max(c,vec3(0.)),vec3(2.2));
+}
+// Hable filmic curve with the post-processing volume's parameters
+// (shoulder, linear strength, linear angle, toe strength / toe numerator, toe denominator, white).
+uniform vec4 curve;
+uniform vec3 toe;
+vec3 hable(vec3 x){
+    return (x*(curve.x*x+curve.z*curve.y)+curve.w*toe.x)/(x*(curve.x*x+curve.y)+curve.w*toe.y)-toe.x/toe.y;
 }
 vec3 grade(vec3 linearRgb){
-    return sqrt(clamp(film(linearRgb*tone.x*0.72)/film(vec3(tone.y)),0.,1.));
+    vec3 x=hable(max(linearRgb*tone.x,vec3(0.)))/hable(vec3(toe.z));
+    vec3 c=pow(clamp(x,0.,1.),vec3(1./2.2));
+    return lut_size>0. ? texture(correction,(c*(lut_size-1.)+0.5)/lut_size).rgb : c;
 }
 vec3 atmosphere(vec3 rgb,vec3 p){
     float d=clamp((distance(p,camera)-fog.x)/max(fog.y-fog.x,1.),0.,1.);
-    return mix(grade(rgb),vec3(0.91,0.87,0.80),pow(d,fog.z)*fog.w);
+    if(d>0.){
+        vec3 haze=has_sky ? textureLod(sky,p-camera,0.).rgb*sky_gain : vec3(0.85,0.78,0.7);
+        // Max opacity caps the fog density, including across the miniature world.
+        rgb=mix(rgb,haze,min(pow(d,fog.z),fog.w));
+    }
+    return grade(rgb);
 }
 "#;
 const FRAG: &str = r#"#version 330 core
@@ -66,15 +91,18 @@ in vec2 light;
 in vec4 color;
 in vec3 local;
 flat in float detail;
+flat in vec3 layers;
+in float paint;
 uniform vec3 sun;
 // GRADE
 uniform sampler2DArray tiles;
 uniform sampler2D irradiance;
 uniform sampler2D shadows;
+uniform vec4 lamps[4];
+uniform sampler2DShadow statics;
+uniform mat4 static_light;
 uniform sampler2DShadow players;
 uniform mat4 player_light;
-uniform samplerCube sky;
-uniform bool has_sky;
 uniform mat4 inv_vp;
 out vec4 finalColor;
 float shade(sampler2DShadow map, mat4 light, vec3 p, float bias, float texel){
@@ -85,6 +113,18 @@ float shade(sampler2DShadow map, mat4 light, vec3 p, float bias, float texel){
     for(int x=-1;x<=1;x++) for(int y=-1;y<=1;y++)
         sum+=texture(map,vec3(c.xy+vec2(x,y)*texel,c.z-bias));
     return sum/9.;
+}
+// Both indexed light_barn entities on Dust II point straight down. Their
+// shadow channels include wall occlusion and the projected footprint. Fit
+// the soft edge and range fade to the lit plaster and stairs in lower B.
+vec3 downlight(vec4 lamp,vec4 power,vec3 n,float visibility){
+    vec3 delta=lamp.xyz-local;
+    float d2=max(dot(delta,delta),1.);
+    if(visibility<=0. || d2>=lamp.w*lamp.w*2.56) return vec3(0.);
+    vec3 dir=delta*inversesqrt(d2);
+    float cone=smoothstep(0.39,0.39+max(0.01,power.w*0.52),dir.z);
+    float fade=1.-smoothstep(1.3,1.6,sqrt(d2)/lamp.w);
+    return power.rgb*(max(dot(n,dir),0.)*visibility*cone*fade/d2);
 }
 float grain(vec3 p){
     p=fract(p*0.1031);
@@ -109,7 +149,7 @@ void main(){
             vec4 a=inv_vp*vec4(local.xy,-1.,1.), b=inv_vp*vec4(local.xy,1.,1.);
             vec3 d=normalize(b.xyz/b.w-a.xyz/a.w);
             // Valve's cube faces line up with Source's Z-up axes directly.
-            finalColor=vec4(grade(texture(sky,d).rgb*0.76),1.);
+            finalColor=vec4(grade(texture(sky,d).rgb*sky_gain),1.);
             return;
         }
         float height=smoothstep(-0.15,0.82,texcoord.x);
@@ -123,16 +163,33 @@ void main(){
         bool cutout=texcoord.z<0.;
         vec4 surface=texture(tiles,vec3(texcoord.xy,cutout?-1.-texcoord.z:texcoord.z));
         if(cutout && surface.a<0.44) discard;
-        vec3 albedo=rgb*surface.rgb;
-        vec3 diffuse=vec3(color.a*color.a);
+        if(layers.x>=0.){
+            // Two-layer blend: the modulation texture moves the painted
+            // threshold per texel, softness widens the transition.
+            float m=layers.y>=0. ? texture(tiles,vec3(texcoord.xy,layers.y)).r : 0.5;
+            float t=smoothstep(max(0.,m-layers.z),min(1.,m+layers.z),paint);
+            surface.rgb=mix(surface.rgb,texture(tiles,vec3(texcoord.xy,layers.x)).rgb,t);
+        }
+        vec3 albedo=linearize(rgb*surface.rgb);
+        vec3 a=dFdx(local),b=dFdy(local),n=normalize(cross(a,b));
+        vec3 diffuse;
         float direct=1., specular=0., relief=0.;
         if(light.x>0.){
-            direct=texture(shadows,light).r*shade(players,player_light,local,0.0004,1./2048.);
-            diffuse=vec3(0.12)+min(texture(irradiance,light).rgb,vec3(3.))*0.84;
+            // Dust II's bakedshadowindex 0 stores linear occlusion (1 = blocked).
+            // The unsigned BC6H irradiance already includes sky and bounced light.
+            vec3 visibility=1.-texture(shadows,light).rgb;
+            direct=visibility.r*shade(players,player_light,local,0.0004,1./2048.);
+            diffuse=texture(irradiance,light).rgb;
+            if(visibility.g>0.) diffuse+=downlight(lamps[0],lamps[1],n,visibility.g);
+            if(visibility.b>0.) diffuse+=downlight(lamps[2],lamps[3],n,visibility.b);
+        }else{
+            // Props without a baked UV set still receive the map's sun.
+            // Reuse the static depth atlas to keep indoor props in shade.
+            direct=shade(statics,static_light,local+n*1.5,0.0006,1./4096.);
+            diffuse=mix(vec3(0.28,0.26,0.24),vec3(0.55,0.56,0.58),direct);
         }
         if(detail>=0.){
             // Derivative cotangent frame supports the map's split streams and mirrored UVs.
-            vec3 a=dFdx(local),b=dFdy(local),n=normalize(cross(a,b));
             vec2 u=dFdx(texcoord.xy),v=dFdy(texcoord.xy);
             vec3 x=cross(b,n),y=cross(n,a);
             vec3 t=x*u.x+y*v.x,bt=x*u.y+y*v.y;
@@ -146,11 +203,9 @@ void main(){
             specular=pow(max(dot(m,h),0.),mix(9.,110.,gloss*gloss))
                      *(0.025+0.26*gloss)*max(dot(m,sun),0.)*direct;
         }
-        if(light.x>0.) diffuse+=vec3(0.98,0.88,0.75)*max(0.,color.a+relief)*direct;
-        else diffuse*=max(0.2,1.+relief);
-        vec3 normal=normalize(cross(dFdx(local),dFdy(local)));
-        diffuse+=effect_light(local,normal);
-        rgb=albedo*albedo*diffuse+specular;
+        diffuse+=sunlight*max(0.,dot(n,sun)+relief)*direct;
+        diffuse+=effect_light(local,n);
+        rgb=albedo*diffuse+specular;
     }
     finalColor=vec4(atmosphere(rgb,local),1.);
 }"#;
@@ -186,6 +241,9 @@ uniform vec3 sun;
 uniform bool depth_only;
 uniform sampler2DShadow statics;
 uniform sampler2DShadow players;
+uniform sampler2DArray ambient_atlas;
+// World minimum, cells per unit, atlas origin and cell count.
+uniform vec3 volume[4];
 uniform mat4 static_light;
 uniform mat4 player_light;
 out vec4 finalColor;
@@ -198,6 +256,24 @@ float shade(sampler2DShadow map, mat4 light, vec3 p, float bias, float texel){
         sum+=texture(map,vec3(c.xy+vec2(x,y)*texel,c.z-bias));
     return sum/9.;
 }
+// BC6H array sampling filters XY. Interpolate the two adjacent Z slices
+// explicitly, staying inside the selected volume even at shared boundaries.
+vec3 face(vec3 p,float axis){
+    vec3 dims=vec3(textureSize(ambient_atlas,0));
+    vec3 uv=vec3(p.xy/dims.xy,floor(p.z)+axis*(dims.z/6.));
+    return mix(texture(ambient_atlas,uv).rgb,
+               texture(ambient_atlas,uv+vec3(0.,0.,1.)).rgb,fract(p.z));
+}
+vec3 ambient(vec3 normal){
+    if(volume[3].x==0.)
+        return mix(vec3(0.30,0.28,0.26),vec3(0.52,0.58,0.66),0.5+0.5*normal.z);
+    vec3 p=clamp((world-volume[0])*volume[1],vec3(0.5),volume[3]-0.5)+volume[2];
+    p.z-=0.5;
+    // The six slabs are +X, +Y, +Z, -X, -Y, -Z.
+    vec3 axis=vec3(0.,1.,2.)+3.*step(normal,vec3(0.));
+    vec3 weight=normal*normal;
+    return face(p,axis.x)*weight.x+face(p,axis.y)*weight.y+face(p,axis.z)*weight.z;
+}
 void main(){
     bool cutout=texcoord.z<0.;
     vec4 surface=texture(tiles,vec3(texcoord.xy,cutout?-1.-texcoord.z:texcoord.z));
@@ -206,10 +282,14 @@ void main(){
     vec3 nn=normalize(n);
     vec3 lift=world+nn*1.5;
     float lit=shade(statics,static_light,lift,0.0006,1./4096.)*shade(players,player_light,lift,0.0008,1./2048.);
-    float sky=0.5+0.5*nn.z;
-    vec3 light=mix(vec3(0.30,0.28,0.26),vec3(0.52,0.58,0.66),sky)+vec3(0.94,0.84,0.71)*max(dot(nn,sun),0.)*0.9*lit;
+    vec3 bounce=ambient(nn);
+    vec3 light=bounce+sunlight*max(dot(nn,sun),0.)*lit;
     light+=effect_light(world,nn);
-    finalColor=vec4(atmosphere(surface.rgb*surface.rgb*light,world),1.);
+    vec3 eye=normalize(camera-world);
+    float rim=pow(1.-clamp(dot(nn,eye),0.,1.),5.);
+    float highlight=pow(max(0.,dot(nn,normalize(sun+eye))),42.);
+    vec3 reflection=bounce*(0.012+0.055*rim)+sunlight*lit*highlight*0.075;
+    finalColor=vec4(atmosphere(linearize(surface.rgb)*light+reflection,world),1.);
 }"#;
 
 fn link(g: &gl::Context, vert: &str, frag: &str) -> Result<gl::Program> {
@@ -516,6 +596,36 @@ pub struct SmokeVolume {
     pub age: f32,
     pub seed: f32,
 }
+const GREY_VERT: &str = r#"#version 330 core
+void main(){
+    gl_Position=vec4(vec2((gl_VertexID<<1)&2,gl_VertexID&2)*2.-1.,0.,1.);
+}"#;
+const GREY_FRAG: &str = r#"#version 330 core
+uniform sampler2D frame;
+uniform ivec2 origin;
+uniform float amount;
+out vec4 finalColor;
+void main(){
+    vec3 c=texelFetch(frame,ivec2(gl_FragCoord.xy)-origin,0).rgb;
+    // CS2's freeze-time look, fitted on display colours of the same cameras
+    // during and after freeze time: desaturated, slightly warm and darker.
+    vec3 g=mat3(0.536,0.263,0.250, 0.209,0.424,0.155, 0.263,0.277,0.510)*c-vec3(0.010,0.008,0.007);
+    finalColor=vec4(mix(c,clamp(g,0.,1.),amount),1.);
+}"#;
+/// How much CS2 desaturates the screen at tick `t` of a round that starts at
+/// `start` and goes live at `live` (freeze time).
+pub fn freeze_grey(start: f32, live: f32, t: f32) -> f32 {
+    if t >= start && t < live { FREEZE_GREY } else { 0. }
+}
+const FREEZE_GREY: f32 = 1.;
+/// Full-screen desaturation, used during freeze time.
+struct Grey {
+    program: gl::Program,
+    vao: gl::VertexArray,
+    origin: gl::UniformLocation,
+    amount: gl::UniformLocation,
+    frame: std::sync::Mutex<Option<(gl::Texture, i32, i32)>>,
+}
 struct Smoke {
     program: gl::Program,
     vao: gl::VertexArray,
@@ -524,6 +634,8 @@ struct Smoke {
 
 struct Skin {
     program: gl::Program,
+    probes: Option<(gl::Texture, Vec<crate::world::probes::Volume>)>,
+    volume: gl::UniformLocation,
     vp: gl::UniformLocation,
     model: gl::UniformLocation,
     depth_only: gl::UniformLocation,
@@ -542,7 +654,14 @@ struct Shadow {
     depth: gl::Texture,
     size: i32,
 }
+struct Skyline {
+    start: i32,
+    count: i32,
+    lighting: [gl::Texture; 2],
+}
 pub struct Renderer {
+    skyline: Option<Skyline>,
+    grey: Grey,
     glow: crate::glow::Glow,
     sprites: Sprites,
     skin: Skin,
@@ -558,6 +677,7 @@ pub struct Renderer {
     cameras: [gl::UniformLocation; 2],
     effect_uniforms: [[gl::UniformLocation; 2]; 2],
     sky: Option<gl::Texture>,
+    correction: Option<gl::Texture>,
     pub models: Library,
     pub surfaces: crate::surfaces::Surfaces,
     program: gl::Program,
@@ -583,6 +703,8 @@ pub struct View {
     pub smokes: Vec<SmokeVolume>,
     pub sprites: Vec<Sprite>,
     pub lights: Vec<crate::grenades::Light>,
+    /// Screen desaturation (0-1), e.g. during freeze time.
+    pub desaturate: f32,
 }
 
 fn planes(m: Mat4) -> [Vec4; 6] {
@@ -612,11 +734,21 @@ impl Renderer {
                 g.use_program(Some(program));
                 let l = &world.lighting;
                 g.uniform_2_f32(g.get_uniform_location(program,"tone").as_ref(),l.exposure,l.white);
+                g.uniform_4_f32_slice(g.get_uniform_location(program,"curve").as_ref(),&l.curve[..4]);
+                g.uniform_3_f32(g.get_uniform_location(program,"toe").as_ref(),l.curve[4],l.curve[5],l.white);
                 g.uniform_4_f32_slice(g.get_uniform_location(program,"fog").as_ref(),&l.fog);
                 g.uniform_3_f32_slice(g.get_uniform_location(program,"sun").as_ref(),&SUN.to_array());
+                g.uniform_3_f32_slice(g.get_uniform_location(program,"sunlight").as_ref(),&l.sunlight.to_array());
+                g.uniform_1_i32(g.get_uniform_location(program,"sky").as_ref(), 5);
+                g.uniform_1_i32(g.get_uniform_location(program,"has_sky").as_ref(), world.sky.is_some() as i32);
+                g.uniform_1_f32(g.get_uniform_location(program,"sky_gain").as_ref(), l.sky_gain);
+                g.uniform_1_i32(g.get_uniform_location(program,"correction").as_ref(), 6);
+                g.uniform_1_f32(g.get_uniform_location(program,"lut_size").as_ref(), l.correction.as_ref().map_or(0., |c| c.0 as f32));
                 Ok(program)
             };
             let program = lit_program(VERT, FRAG)?;
+            g.uniform_4_f32_slice(g.get_uniform_location(program, "lamps[0]").as_ref(),
+                world.lighting.lamps.as_flattened());
             g.use_program(Some(program));
             let matrix = g.get_uniform_location(program, "vp").unwrap();
             let array = || -> Result<_> {
@@ -642,6 +774,8 @@ impl Renderer {
                         offset,
                     );
                 }
+                g.enable_vertex_attrib_array(6);
+                g.vertex_attrib_pointer_f32(6, 4, gl::UNSIGNED_SHORT, false, size_of::<Vertex>() as i32, 36);
                 Ok((vao, buf))
             };
             let (map, _) = array()?;
@@ -709,16 +843,8 @@ impl Renderer {
             }
             let t = gl::TEXTURE_2D;
             let mut textures = [tiles; 3];
-            for (i, name, data, format) in [
-                (
-                    1,
-                    "irradiance",
-                    world.indirect,
-                    gl::COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT,
-                ),
-                (2, "shadows", world.sun, gl::COMPRESSED_RGBA_BPTC_UNORM),
-            ] {
-                textures[i] = create(t, name, i as u32)?;
+            let lightmap = |unit, name, data: crate::world::Lightmap, format| -> Result<_> {
+                let tex = create(t, name, unit)?;
                 g.tex_parameter_i32(t, gl::TEXTURE_MIN_FILTER, gl::LINEAR as i32);
                 for axis in [gl::TEXTURE_WRAP_S, gl::TEXTURE_WRAP_T] {
                     g.tex_parameter_i32(t, axis, gl::CLAMP_TO_EDGE as i32)
@@ -733,11 +859,39 @@ impl Renderer {
                     data.data.len() as i32,
                     &data.data,
                 );
-            }
+                Ok(tex)
+            };
+            let lighting = |irradiance, sun, format| -> Result<_> {
+                Ok([
+                    lightmap(1, "irradiance", irradiance, gl::COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT)?,
+                    lightmap(2, "shadows", sun, format)?,
+                ])
+            };
+            textures[1..].copy_from_slice(&lighting(world.indirect, world.sun, gl::COMPRESSED_RGBA_BPTC_UNORM)?);
+            let skyline = if let Some(s) = world.skybox {
+                Some(Skyline { start: s.start, count: s.count, lighting: lighting(s.indirect, s.sun, gl::COMPRESSED_RED_RGTC1)? })
+            } else {
+                None
+            };
             let skin = {
                 let program = lit_program(SKIN_VERT, SKIN_FRAG)?;
                 g.use_program(Some(program));
                 g.uniform_1_i32(g.get_uniform_location(program, "tiles").as_ref(), 0);
+                g.uniform_1_i32(g.get_uniform_location(program, "ambient_atlas").as_ref(), 8);
+                let probes = if let Some(atlas) = world.probes {
+                    let [w, h, depth] = atlas.dims;
+                    let tex = g.create_texture().map_err(anyhow::Error::msg)?;
+                    g.active_texture(gl::TEXTURE8);
+                    let t = gl::TEXTURE_2D_ARRAY;
+                    g.bind_texture(t, Some(tex));
+                    g.compressed_tex_image_3d(t, 0, gl::COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT as i32,
+                        w, h, depth, 0, atlas.data.len() as i32, &atlas.data);
+                    g.tex_parameter_i32(t, gl::TEXTURE_MIN_FILTER, gl::LINEAR as i32);
+                    eprintln!("{} ambient light volumes", atlas.volumes.len());
+                    Some((tex, atlas.volumes))
+                } else {
+                    None
+                };
 
                 let vao = g.create_vertex_array().map_err(anyhow::Error::msg)?;
                 g.bind_vertex_array(Some(vao));
@@ -764,6 +918,8 @@ impl Renderer {
                 g.uniform_1_i32(g.get_uniform_location(program, "statics").as_ref(), 3);
                 g.uniform_1_i32(g.get_uniform_location(program, "players").as_ref(), 4);
                 Skin {
+                    probes,
+                    volume: g.get_uniform_location(program, "volume[0]").unwrap(),
                     vp: g.get_uniform_location(program, "vp").unwrap(),
                     model: g.get_uniform_location(program, "model").unwrap(),
                     depth_only: g.get_uniform_location(program, "depth_only").unwrap(),
@@ -772,6 +928,18 @@ impl Renderer {
                     bones: g.get_uniform_location(program, "bones[0]").or_else(|| g.get_uniform_location(program, "bones")).unwrap(),
                     program,
                     vao,
+                }
+            };
+            let grey = {
+                let program = link(g, GREY_VERT, GREY_FRAG)?;
+                g.use_program(Some(program));
+                g.uniform_1_i32(g.get_uniform_location(program, "frame").as_ref(), 7);
+                Grey {
+                    vao: g.create_vertex_array().map_err(anyhow::Error::msg)?,
+                    origin: g.get_uniform_location(program, "origin").context("origin")?,
+                    amount: g.get_uniform_location(program, "amount").context("amount")?,
+                    frame: Default::default(),
+                    program,
                 }
             };
             let smoke = {
@@ -878,9 +1046,20 @@ impl Renderer {
             let static_light = light_matrix((lo + hi) * 0.5, (hi - lo).truncate().length() * 0.5);
             g.use_program(Some(program));
             g.uniform_1_i32(g.get_uniform_location(program, "players").as_ref(), 4);
+            g.uniform_1_i32(g.get_uniform_location(program, "statics").as_ref(), 3);
+            g.uniform_matrix_4_f32_slice(g.get_uniform_location(program, "static_light").as_ref(),
+                false, &static_light.to_cols_array());
             let map_player_light = g.get_uniform_location(program, "player_light").unwrap();
             let map_inv_vp = g.get_uniform_location(program, "inv_vp").unwrap();
-            g.uniform_1_i32(g.get_uniform_location(program, "sky").as_ref(), 5);
+            let correction = if let Some((dim, data)) = world.lighting.correction {
+                let t = create(gl::TEXTURE_3D, "correction", 6)?;
+                g.tex_image_3d(gl::TEXTURE_3D, 0, gl::RGBA8 as i32, dim, dim, dim, 0,
+                    gl::RGBA, gl::UNSIGNED_BYTE, Some(&data));
+                g.tex_parameter_i32(gl::TEXTURE_3D, gl::TEXTURE_MIN_FILTER, gl::LINEAR as i32);
+                Some(t)
+            } else {
+                None
+            };
             let sky = match &world.sky {
                 Some(cube) => {
                     let t = g.create_texture().map_err(anyhow::Error::msg)?;
@@ -898,7 +1077,6 @@ impl Renderer {
                 }
                 None => None,
             };
-            g.uniform_1_i32(g.get_uniform_location(program, "has_sky").as_ref(), sky.is_some() as i32);
             g.active_texture(gl::TEXTURE0);
             g.use_program(None);
             let err = g.get_error();
@@ -909,6 +1087,8 @@ impl Renderer {
             Ok(Arc::new(Self {
                 effect_uniforms: [program,skin.program].map(|p| ["effect_count", "effect_lights[0]"]
                     .map(|name| g.get_uniform_location(p, name).unwrap())),
+                skyline,
+                grey,
                 glow: crate::glow::Glow::new(g, SKIN_VERT)?,
                 cameras: [program,skin.program].map(|p| g.get_uniform_location(p,"camera").unwrap()),
                 sprites,
@@ -921,6 +1101,7 @@ impl Renderer {
                 map_player_light,
                 map_inv_vp,
                 sky,
+                correction,
                 models: world.models.library,
                 surfaces: world.surfaces,
                 program,
@@ -1064,6 +1245,39 @@ impl Renderer {
             g.disable(gl::BLEND);
         }
     }
+    /// Copies the 3D view and redraws it with less saturation (before the HUD).
+    unsafe fn desaturate(&self, g: &gl::Context, amount: f32) {
+        unsafe {
+            let mut vp = [0i32; 4];
+            g.get_parameter_i32_slice(gl::VIEWPORT, &mut vp);
+            let mut frame = self.grey.frame.lock().unwrap_or_else(|e| e.into_inner());
+            g.active_texture(gl::TEXTURE7);
+            match *frame {
+                Some((t, w, h)) if (w, h) == (vp[2], vp[3]) => g.bind_texture(gl::TEXTURE_2D, Some(t)),
+                _ => {
+                    if let Some((t, ..)) = frame.take() {
+                        g.delete_texture(t);
+                    }
+                    let Ok(t) = g.create_texture() else { return };
+                    g.bind_texture(gl::TEXTURE_2D, Some(t));
+                    g.tex_image_2d(gl::TEXTURE_2D, 0, gl::RGBA8 as i32, vp[2], vp[3], 0, gl::RGBA, gl::UNSIGNED_BYTE, None);
+                    for p in [gl::TEXTURE_MIN_FILTER, gl::TEXTURE_MAG_FILTER] {
+                        g.tex_parameter_i32(gl::TEXTURE_2D, p, gl::NEAREST as i32);
+                    }
+                    *frame = Some((t, vp[2], vp[3]));
+                }
+            }
+            g.copy_tex_sub_image_2d(gl::TEXTURE_2D, 0, 0, 0, vp[0], vp[1], vp[2], vp[3]);
+            g.use_program(Some(self.grey.program));
+            g.uniform_2_i32(Some(&self.grey.origin), vp[0], vp[1]);
+            g.uniform_1_f32(Some(&self.grey.amount), amount.clamp(0., 1.));
+            g.bind_vertex_array(Some(self.grey.vao));
+            g.disable(gl::DEPTH_TEST);
+            g.disable(gl::BLEND);
+            g.draw_arrays(gl::TRIANGLES, 0, 3);
+            g.enable(gl::DEPTH_TEST);
+        }
+    }
     fn draw(&self, g: &gl::Context, fbo: Option<gl::Framebuffer>, v: &View) {
         let forward = v.vp.row(3).truncate();
         let ahead = (forward.truncate().normalize_or_zero() * 500.).extend(0.);
@@ -1114,6 +1328,10 @@ impl Renderer {
                 g.active_texture(gl::TEXTURE5);
                 g.bind_texture(gl::TEXTURE_CUBE_MAP, Some(sky));
             }
+            if let Some(lut) = self.correction {
+                g.active_texture(gl::TEXTURE6);
+                g.bind_texture(gl::TEXTURE_3D, Some(lut));
+            }
             g.use_program(Some(self.skin.program));
             upload_lights(1);
             g.uniform_3_f32_slice(Some(&self.cameras[1]),&v.eye.to_array());
@@ -1141,23 +1359,14 @@ impl Renderer {
             g.clear_color(0.61, 0.79, 0.91, 1.);
             g.clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
             g.use_program(Some(self.program));
-            g.uniform_matrix_4_f32_slice(Some(&self.matrix), false, &v.vp.to_cols_array());
-            for (i, &tex) in self.textures.iter().enumerate() {
-                g.active_texture(gl::TEXTURE0 + i as u32);
-                g.bind_texture(
-                    if i == 0 {
-                        gl::TEXTURE_2D_ARRAY
-                    } else {
-                        gl::TEXTURE_2D
-                    },
-                    Some(tex),
-                );
-            }
-            g.bind_vertex_array(Some(self.map));
-            for b in visible {
-                g.draw_elements(gl::TRIANGLES, b.count, gl::UNSIGNED_INT, b.start * 4)
-            }
-            g.disable(gl::CULL_FACE);
+            g.active_texture(gl::TEXTURE0);
+            g.bind_texture(gl::TEXTURE_2D_ARRAY, Some(self.textures[0]));
+            let bind_lighting = |maps: &[gl::Texture]| {
+                for (i, &tex) in maps.iter().enumerate() {
+                    g.active_texture(gl::TEXTURE1 + i as u32);
+                    g.bind_texture(gl::TEXTURE_2D, Some(tex));
+                }
+            };
             g.bind_vertex_array(Some(self.people));
             g.bind_buffer(gl::ARRAY_BUFFER, Some(self.dynamic));
             g.buffer_data_u8_slice(
@@ -1165,8 +1374,37 @@ impl Renderer {
                 bytemuck::cast_slice(&v.dynamic),
                 gl::STREAM_DRAW,
             );
-            g.draw_arrays(gl::TRIANGLES, 0, v.dynamic.len() as i32);
+            // The first three vertices fill the sky. Draw the miniature world
+            // against it, then clear depth so it cannot cover playable geometry.
+            if let Some(s) = &self.skyline {
+                g.draw_arrays(gl::TRIANGLES, 0, 3);
+                let mut far = v.vp;
+                // Infinite far projection, near = 64. Preserve the exact view and FOV.
+                for i in 0..4 {
+                    let col = far.col_mut(i);
+                    col.z = col.w - if i == 3 { 128. } else { 0. };
+                }
+                g.uniform_matrix_4_f32_slice(Some(&self.matrix), false, &far.to_cols_array());
+                bind_lighting(&s.lighting);
+                g.bind_vertex_array(Some(self.map));
+                g.draw_elements(gl::TRIANGLES, s.count, gl::UNSIGNED_INT, s.start * 4);
+                g.clear(gl::DEPTH_BUFFER_BIT);
+            }
+            g.uniform_matrix_4_f32_slice(Some(&self.matrix), false, &v.vp.to_cols_array());
+            bind_lighting(&self.textures[1..]);
+            g.bind_vertex_array(Some(self.map));
+            for b in visible {
+                g.draw_elements(gl::TRIANGLES, b.count, gl::UNSIGNED_INT, b.start * 4)
+            }
+            g.disable(gl::CULL_FACE);
+            g.bind_vertex_array(Some(self.people));
+            let first = if self.skyline.is_some() { 3 } else { 0 };
+            g.draw_arrays(gl::TRIANGLES, first, v.dynamic.len() as i32 - first);
             if !v.draws.is_empty() || !v.sprites.is_empty() || !v.smokes.is_empty() {
+                if let Some((tex, _)) = &self.skin.probes {
+                    g.active_texture(gl::TEXTURE8);
+                    g.bind_texture(gl::TEXTURE_2D_ARRAY, Some(*tex));
+                }
                 g.use_program(Some(self.skin.program));
                 g.bind_vertex_array(Some(self.skin.vao));
                 g.enable(gl::CULL_FACE);
@@ -1185,11 +1423,22 @@ impl Renderer {
                     g.uniform_matrix_4_f32_slice(Some(&self.skin.vp), false, &vp.to_cols_array());
                     g.uniform_matrix_4_f32_slice(Some(&self.skin.model), false, &model.to_cols_array());
                     for d in v.draws.iter().filter(|d| d.view == pass && (pass || d.visible(&frustum))) {
+                        if let Some((_, volumes)) = &self.skin.probes {
+                            let point = if pass { v.eye } else { d.sphere().0 };
+                            let params = volumes.iter().find(|p| p.contains(point)).map_or(
+                                [Vec3::ZERO; 4],
+                                |p| [p.low, p.size / (p.high - p.low), p.offset, p.size],
+                            );
+                            g.uniform_3_f32_slice(Some(&self.skin.volume), params.map(|v| v.to_array()).as_flattened());
+                        }
                         g.uniform_matrix_4_f32_slice(Some(&self.skin.bones), false, bytemuck::cast_slice(&d.matrices));
                         g.draw_elements(gl::TRIANGLES, d.count, gl::UNSIGNED_INT, d.first * 4);
                     }
                 }
                 g.disable(gl::CULL_FACE);
+            }
+            if v.desaturate > 0. {
+                self.desaturate(g, v.desaturate);
             }
             if let Some(path) = &v.capture {
                 let mut vp = [0i32; 4];
@@ -1210,6 +1459,25 @@ impl Renderer {
             g.active_texture(gl::TEXTURE0);
         }
     }
+}
+
+/// The spectator view darkens the lower part of the scene behind the HUD.
+/// Opacity stops measured across sunlit streets and shaded tunnels at 900p.
+/// Draw in display space so it also covers effects and the viewmodel.
+pub fn spectator_fade(painter: &egui::Painter, rect: egui::Rect) {
+    let mut mesh = egui::Mesh::default();
+    for (y, alpha) in [(640., 0), (700., 19), (760., 46), (820., 77), (880., 120), (900., 141)] {
+        let y = rect.top() + rect.height() * (y / 900.);
+        let color = egui::Color32::from_black_alpha(alpha);
+        let i = mesh.vertices.len() as u32;
+        mesh.colored_vertex(egui::pos2(rect.left(), y), color);
+        mesh.colored_vertex(egui::pos2(rect.right(), y), color);
+        if i >= 2 {
+            mesh.add_triangle(i - 2, i - 1, i);
+            mesh.add_triangle(i, i - 1, i + 1);
+        }
+    }
+    painter.add(mesh);
 }
 
 /// Orthographic sun view covering a square of half-size `r` around `center`.

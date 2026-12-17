@@ -846,6 +846,7 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                         tint: [0; 4],
                         layer: -2000.,
                         detail: -1.,
+                        blend: [0; 4],
                     });
                 }
                 renderer.paint(
@@ -868,6 +869,10 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                         smokes,
                         sprites,
                         lights,
+                        desaturate: {
+                            let r = &self.d.rounds[self.d.round_at(self.t)];
+                            crate::render::freeze_grey(r.start as f32, r.live as f32, self.t)
+                        },
                         capture: self.bench.as_ref().filter(|s| s.len() % 90 == 60).and_then(|s| {
                             let dir = std::env::var_os("DUST_CAPTURE")?;
                             Some(std::path::Path::new(&dir).join(format!("frame{}.rgba", s.len())))
@@ -934,6 +939,7 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                     }
                 }
                 if !self.clean {
+                    crate::render::spectator_fade(paint, rect);
                     self.hud(ui, rect, p, &poses);
                     if ctx.input(|i| i.key_down(Key::Tab)) || std::env::var_os("DUST_SCOREBOARD").is_some() {
                         self.scoreboard(ui, rect, &poses)
