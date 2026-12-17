@@ -159,6 +159,7 @@ impl Recording {
 impl Grid {
     pub(super) fn ranges(self) -> Vec<u8> {
         use super::{SIZE, SOURCE, STEP};
+        let detour = self.detours();
         let mut range = vec![255; N];
         let mut queue = self.seeds.clone();
         for &seed in &queue {
@@ -185,7 +186,11 @@ impl Grid {
                 .sqrt()
                 * STEP;
             let influence = ((radius - 65.) / 110.).clamp(0., 1.) * 0.55;
-            range[index(p)] = (radius + (nearest + 90. - radius) * influence).min(254.) as u8;
+            // Smoke reaches cells hidden behind a corner only by flowing
+            // around it (sm2 13300: the cloud stops at the building corner).
+            let around = detour[index(p)] * 0.9;
+            range[index(p)] =
+                (radius + (nearest + 90. - radius) * influence + around).min(254.) as u8;
             for step in [IVec3::X, IVec3::Y, IVec3::Z] {
                 for q in [p - step, p + step] {
                     if q.cmpge(IVec3::ZERO).all()
@@ -200,5 +205,113 @@ impl Grid {
             }
         }
         range
+    }
+
+    /// Extra path length, in units, from the emission site nearest the
+    /// canister to each open cell, compared with a straight line. Cells in
+    /// direct view of that site are 0, so the open-air shape is unchanged.
+    fn detours(&self) -> Vec<f32> {
+        use super::{SIZE, SOURCE, STEP};
+        use std::{cmp::Reverse, collections::BinaryHeap};
+        let inside = |q: IVec3| q.cmpge(IVec3::ZERO).all() && q.cmplt(SIZE).all();
+        let open = |q: IVec3| inside(q) && self.open[index(q)];
+        let center = |p: IVec3| p.as_vec3() + 0.5;
+        let Some(&origin) = self.seeds.iter().min_by_key(|&&s| (s - SOURCE).length_squared())
+        else {
+            return vec![0.; N];
+        };
+        let o = center(origin);
+        let mut geo = vec![f32::INFINITY; N];
+        let mut heap = BinaryHeap::new();
+        for z in 0..SIZE.z {
+            for y in 0..SIZE.y {
+                for x in 0..SIZE.x {
+                    let p = IVec3::new(x, y, z);
+                    if !open(p) {
+                        continue;
+                    }
+                    let v = center(p) - o;
+                    let samples = (v.length() * 3.).ceil() as i32;
+                    let seen = (1..samples).all(|i| {
+                        open((o + v * (i as f32 / samples as f32)).floor().as_ivec3())
+                    });
+                    if seen {
+                        geo[index(p)] = v.length();
+                        // Non-negative floats order like their bit patterns.
+                        heap.push(Reverse((v.length().to_bits(), p.x, p.y, p.z)));
+                    }
+                }
+            }
+        }
+        while let Some(Reverse((bits, x, y, z))) = heap.pop() {
+            let (g, p) = (f32::from_bits(bits), IVec3::new(x, y, z));
+            if g > geo[index(p)] {
+                continue;
+            }
+            for dz in -1..=1 {
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        let step = IVec3::new(dx, dy, dz);
+                        let q = p + step;
+                        // Diagonal moves may not cut through a solid edge.
+                        let clear = (1..8).all(|m| {
+                            let part = IVec3::new(m & 1, m >> 1 & 1, m >> 2 & 1) * step;
+                            part == step || open(p + part)
+                        });
+                        if step == IVec3::ZERO || !open(q) || !clear {
+                            continue;
+                        }
+                        let next = g + step.as_vec3().length();
+                        if next < geo[index(q)] {
+                            geo[index(q)] = next;
+                            heap.push(Reverse((next.to_bits(), q.x, q.y, q.z)));
+                        }
+                    }
+                }
+            }
+        }
+        (0..N)
+            .map(|i| {
+                let p = IVec3::new(
+                    (i % SIZE.x as usize) as i32,
+                    (i / SIZE.x as usize % SIZE.y as usize) as i32,
+                    (i / (SIZE.x * SIZE.y) as usize) as i32,
+                );
+                let g = geo[i];
+                if g.is_finite() {
+                    (g - (center(p) - o).length()).max(0.) * STEP
+                } else {
+                    0.
+                }
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::smoke::{SIZE, SOURCE};
+    #[test]
+    fn smoke_flows_around_a_corner_later_than_in_the_open() {
+        // A wall in the plane x = SOURCE.x + 3, ending at y = SOURCE.y.
+        let mut open = vec![true; N];
+        for z in 0..SIZE.z {
+            for y in 0..SOURCE.y {
+                open[index(IVec3::new(SOURCE.x + 3, y, z))] = false;
+            }
+        }
+        let grid = Grid { seeds: vec![SOURCE], open };
+        let detour = grid.detours();
+        // Beside the source, in plain view: no detour.
+        assert_eq!(detour[index(SOURCE + IVec3::new(0, -6, 0))], 0.);
+        // Behind the wall: reached only around its end.
+        let hidden = detour[index(SOURCE + IVec3::new(6, -6, 0))];
+        assert!(hidden > 20., "{hidden}");
+        let ranges = grid.ranges();
+        assert!(
+            ranges[index(SOURCE + IVec3::new(6, -6, 0))]
+                > ranges[index(SOURCE + IVec3::new(-6, -6, 0))] + 20
+        );
     }
 }
