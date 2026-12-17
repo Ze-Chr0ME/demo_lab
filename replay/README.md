@@ -77,14 +77,16 @@ Dropped weapons and grenades, defuse kits from dead CTs and the dropped or plant
 on the ground with their game models until picked up or the next round.
 
 **Grenades.** Projectiles fly with their game models, interpolated per tick. Smoke
-spreads through a voxel grid built from the map's triangles. A ray marcher uses the installed smoke material and
-its 3D noise texture, with a procedural fallback. Scene depth clips the smoke at
-walls and players. Growth, fading and disturbance are reconstructed from demo time,
+spreads through a voxel grid built from the map's triangles. A ray marcher uses the
+installed smoke material and its 3D noise texture, with a procedural fallback. Scene
+depth clips the smoke at walls and players. Spectator X-ray outlines remain visible
+through dense smoke. Growth, fading and disturbance are reconstructed from demo time,
 so seeking directly to a tick produces the same cloud. Molotovs and incendiaries burn
 with an animated flame sheet from the installed Molotov particle definition. The spread
 is approximate, with a procedural fallback if the texture is missing. HE grenades leave
-a brief wake in smoke and a larger opening at detonation. The smoke refills over about
-two seconds. Gunfire leaves brief channels based on recorded impacts near the shooter's
+a brief wake in smoke. At detonation a flash lights the cloud before a larger gap
+opens. The gap closes over about two seconds, with the top of the cloud recovering
+last. Gunfire leaves brief channels based on recorded impacts near the shooter's
 aim, or the aim direction when impacts are missing. The simulation approximates CS2's
 flow, team tint, lighting and timing. The demo does not supply a density field for each
 frame. Flashbangs flare and a flashed POV fades back in using the recorded blind
