@@ -36,7 +36,7 @@ def viewer(extra_env, extra_args):
                     exe, DEMO, '--size', '1600x900', *extra_args], env=env,
                    cwd=ROOT, stdout=subprocess.DEVNULL, stderr=open(os.path.join(out, 'viewer.log'), 'a'))
 
-cams = []
+cams = {}  # spectated player -> named free-camera shots
 for name, ticks in want:
     s = scenes[name]
     video = os.path.join(ref, name, 'take0000', 'video.mp4')
@@ -46,14 +46,15 @@ for name, ticks in want:
                         os.path.join(out, f'cs2_{name}_{t}.png')], check=True)
     if 'cam' in s:
         x, y, z, p, yw = s['cam']
-        cams += [f'{name}_{t}={t}:{x},{y},{z},{p},{yw}' for t in ticks]
+        # CS2 spectated the scene's player: it gets no X-ray, everyone else does.
+        cams.setdefault(s.get('player'), []).extend(f'{name}_{t}={t}:{x},{y},{z},{p},{yw}' for t in ticks)
     else:
         viewer({'DUST_SHOT_TICKS': ','.join(map(str, ticks))}, ['--player', s['player']])
         for t in ticks:
             src = os.path.join(out, f'shot_{t}.png')
             if os.path.exists(src): os.replace(src, os.path.join(out, f'shot_{name}_{t}.png'))
-if cams:
-    viewer({'DUST_SHOT_CAMS': ';'.join(cams)}, [])
+for player, shots in cams.items():
+    viewer({'DUST_SHOT_CAMS': ';'.join(shots)}, ['--player', player] if player else [])
 
 for name, ticks in want:
     rows = []
