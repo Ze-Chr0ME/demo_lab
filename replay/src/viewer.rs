@@ -1131,7 +1131,7 @@ mod tests {
     fn smoke_channels_follow_recorded_impacts_and_refill_on_seek() {
         let mut d = fixture().d;
         d.effects.push(crate::demo::Effect {
-            start: 100, end: 600, pos: [0.; 3], smoke: true,
+            start: 100, end: 600, pos: [0.; 3], smoke: true, incendiary: false, flames: vec![],
         });
         d.items.push("ak47".into());
         let shooter = &mut d.tracks[0].poses[0];
