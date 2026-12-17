@@ -362,17 +362,19 @@ void main(){
             vec3 f=kind==9.?texture(incendiary,flame_uv).rgb:texture(molotov,flame_uv).rgb;
             // Compress HDR radiance before the additive pass. Keep the
             // cooler, sparse edges orange even where several sprites overlap.
-            float t=kind==9.?f.r/(2.5+f.r):f.r;
-            float core=smoothstep(0.24,0.77,t);
-            vec3 heat=kind==9.?vec3(1.,0.62,0.27):vec3(1.,0.38,0.10);
-            vec3 c=mix(heat,kind==9.?vec3(1.,0.93,0.78):vec3(1.,0.81,0.53),core);
+            float t=kind==9.?f.r/(3.4+f.r):f.r;
+            float core=kind==9.?smoothstep(0.38,0.72,t):smoothstep(0.24,0.77,t);
+            vec3 heat=kind==9.?vec3(1.,0.72,0.46):vec3(1.,0.38,0.10);
+            vec3 c=mix(heat,kind==9.?vec3(1.,0.95,0.88):vec3(1.,0.81,0.53),core);
             // A few peripheral tongues carry the secondary color ramp.
             if(mod(seed,9.)==8.){
                 vec3 edge=kind==9.?vec3(0.13,0.80,0.72):vec3(0.78,0.19,0.74);
                 c=mix(edge,vec3(1.,0.94,0.77),smoothstep(0.62,0.95,t));
             }
             float d=t*a*(0.66+0.44*core);
-            finalColor=vec4(c*d*(kind==9.?1.55:1.35),kind==9.?0.:d*0.25);
+            // Let hot tongues partially occlude those behind them, keeping
+            // the flame sheet legible even when seen through several rows.
+            finalColor=kind==9.?vec4(c*d*2.34,min(0.86,d*1.04)):vec4(c*d*1.35,d*0.25);
             return;
         }
         // Flame: soft tongue licked upward by scrolling noise; hot core, orange body, dim tips.
