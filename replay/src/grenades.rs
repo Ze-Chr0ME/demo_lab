@@ -296,7 +296,7 @@ fn fire(o: &mut Out, lights: &mut Vec<Light>, e: &Effect, t: f32, hz: f32, spots
     let warm = if inc { 0.54 } else { 0.25 };
     // One animated sheet tongue: `g` is the spot's growth, `f` a stable seed.
     let tongue = |o: &mut Out, p: Vec3, g: f32, f: f32, intensity: f32| {
-        let h = (12. + 14. * hash(f + 0.3)) * (0.35 + 0.65 * g);
+        let h = (12. + 14. * hash(f + 0.3)) * (0.35 + 0.65 * g) * if inc { 1.15 } else { 1. };
         let life = 0.75 + 0.75 * hash(f + 9.);
         let phase = (age / life + hash(f)).fract();
         let strength = intensity * fade * g * (0.33 + 0.22 * hash(f + 0.6));
@@ -327,10 +327,10 @@ fn fire(o: &mut Out, lights: &mut Vec<Light>, e: &Effect, t: f32, hz: f32, spots
             (2.1 / density.max(1.).sqrt() - 0.33).clamp(0.58, 1.3)
         };
         let base = i as f32 * 7.;
-        for j in 0..7 {
+        for j in 0..if inc { 5 } else { 7 } {
             let f = base + j as f32;
             let (s, c) = (f * 2.39996 + hash(base)).sin_cos();
-            let r = (if inc { 51. } else { 44. }) * hash(f + 4.).sqrt() * (0.4 + 0.6 * g);
+            let r = (if inc { 38. } else { 44. }) * hash(f + 4.).sqrt() * (0.4 + 0.6 * g);
             tongue(o, p + Vec3::new(s * r, c * r, 0.), g, f, intensity);
         }
         // At the edge the sheet extends beyond the last burning spot.
@@ -340,7 +340,7 @@ fn fire(o: &mut Out, lights: &mut Vec<Light>, e: &Effect, t: f32, hz: f32, spots
             let edge = ((p - pos).truncate().length() / 80.).min(1.);
             for j in 0..3 {
                 let f = 180. + i as f32 * 3. + j as f32;
-                let offset = outward * (24. + 24. * hash(f)) + outward.perp() * (22. * (j as f32 - 1.));
+                let offset = outward * (12. + 18. * hash(f)) + outward.perp() * (22. * (j as f32 - 1.));
                 tongue(o, p + (offset * g).extend(0.), g, f, edge * (0.72 + 0.48 * hash(f + 1.)));
             }
         }
@@ -372,17 +372,26 @@ fn fire(o: &mut Out, lights: &mut Vec<Light>, e: &Effect, t: f32, hz: f32, spots
     let center = sum / spots.len() as f32;
     let extent = (hi - lo).truncate().length() * 0.5;
     // Sparkles and embers rising through the flames (incendiary_groundfire_fillsparks).
-    for i in 0..40 {
+    // The incendiary's are denser, and many glint teal around the edge.
+    for i in 0..if inc { 72 } else { 40 } {
         let f = i as f32;
         let (p, fa) = spots[i % spots.len()];
         let life = 0.6 + 0.9 * hash(f + 1.);
         let tt = ((age + hash(f + 3.) * life) / life).fract();
         let (s, c) = (f * 2.39996 + age * 0.2).sin_cos();
-        let r = 30. * hash(f + 5.).sqrt();
-        let p = p + Vec3::new(s * r, c * r, 4. + tt * (40. + 70. * hash(f + 6.)));
+        let teal = inc && i % 5 < 2;
+        let r = if teal { 48. } else { 30. } * hash(f + 5.).sqrt();
+        let p = p + Vec3::new(s * r, c * r, 4. + tt * (40. + 70. * hash(f + 6.)) * if teal { 1.3 } else { 1. });
         let alive = fade * (fa / 0.25).min(1.);
-        if inc {
-            o.add(if i % 3 == 0 { 16 } else { 1 }, p, 2.6, tt, if i % 3 == 0 { f } else { 0.9 }, alive * (1. - tt) * 1.6);
+        if teal {
+            o.add(16, p, 5., tt, f, alive * (1. - tt) * 2.2);
+            if i % 3 == 0 {
+                // incendiary_groundfire_sparks: short teal streaks flying up.
+                let v = Vec3::new(s * 40., c * 40., 160. + 120. * hash(f + 7.));
+                o.axis(18, p, v, 7., tt, 1000. + f, alive * (1. - tt) * 1.5);
+            }
+        } else if inc {
+            o.add(1, p, 2.6, tt, 0.9, alive * (1. - tt) * 1.6);
         } else {
             o.add(1, p, 2.6, tt, 0.2, alive * (1. - tt) * 1.4);
         }

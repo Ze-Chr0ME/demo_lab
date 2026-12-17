@@ -411,10 +411,16 @@ void shade(){
                 vec3 edge=kind==9.?vec3(0.13,0.80,0.72):vec3(0.78,0.19,0.74);
                 c=mix(edge,vec3(1.,0.94,0.77),smoothstep(0.62,0.95,t));
             }
+            // Incendiary tongues keep only their hot cores so separate
+            // clumps stay apart with the ground visible between them.
             float d=t*a*(0.66+0.44*core);
+            if(kind==9.){
+                float n=noise(uv*3.2+vec2(seed*1.7,-age*2.));
+                d*=smoothstep(0.16,0.5,t)*smoothstep(0.30,0.62,n+0.25*core);
+            }
             // Let hot tongues partially occlude those behind them, keeping
             // the flame sheet legible even when seen through several rows.
-            finalColor=kind==9.?vec4(c*d*2.6,min(0.6,d*0.55)):vec4(c*d*1.18,d*0.35);
+            finalColor=kind==9.?vec4(c*d*2.9,min(0.6,d*0.55)):vec4(c*d*1.18,d*0.35);
             return;
         }
         // Flame: soft tongue licked upward by scrolling noise; hot core, orange body, dim tips.
