@@ -106,11 +106,12 @@ on the screen edge facing the attacker. After the spectated player dies, the cam
 last eye position, turning with their recorded view, for 3.8 s before Follow alive switches.
 First-person arms wear the player's recorded gloves, without paint kits.
 
-**Lighting.** The map combines baked irradiance and sun shadows with material normals
-and roughness. An ACES-like curve uses the global post-process white point and a fixed
-exposure within the map's range. Distance fog uses the map's cubemap fog settings. Players, arms, bodies and items get a sun shadow map: a static map depth
-pass, rendered once, shades them, and a per-frame player depth pass casts their shadows
-onto the map. The sun comes from Dust II's `light_environment`.
+**Lighting.** Dust II uses the map's baked irradiance and shadow masks, sun and
+tunnel lamps, vertex-painted materials, cubemap fog and miniature skyline.
+Moving models sample local ambient light probes. A static depth map shadows
+models and props, and a per-frame player depth map casts shadows onto the map.
+The renderer applies the map's filmic curve and colour correction with a fixed
+exposure calibrated against demo frames. Freeze time adds a desaturated grade.
 
 **HUD.** The score bar, player plate and Tab scoreboard share the game's offline replacement
 avatars. The viewer never requests Steam profile photos. The HUD shows health, armor, money,
