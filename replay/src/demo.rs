@@ -177,6 +177,9 @@ pub struct Demo {
     pub effects: Vec<Effect>,
     pub impacts: Vec<(i32, [f32;3])>,
     pub shots: Vec<(i32, u64)>,
+    /// Knife heavy attacks (right click): tick, attacker. They send no weapon_fire, only
+    /// their CS_UM_WeaponSound ("Weapon_Knife.Swish.Heavy" / ".Stab"). Sorted by tick.
+    pub stabs: Vec<(i32, u64)>,
     pub flashes: Vec<(i32, u64, f32)>,
     pub bomb: Vec<(i32, String, [f32; 3])>,
     /// Grenade flight samples: tick, position, kind (index into GRENADES), entity id.
@@ -281,6 +284,41 @@ fn agents_at(parser: &Parser, tick: i32) -> Result<Controllers> {
     }
     Ok((agents, colors, clans))
 }
+/// Origin and sound name of a CS_UM_WeaponSound user message (protobuf: entidx = 1,
+/// origin x/y/z = 2..4 as fixed32 floats, sound = 5).
+fn weapon_sound(payload: &[u8]) -> Option<([f32; 3], &str)> {
+    let (mut at, mut pos, mut sound) = (0, [f32::NAN; 3], None);
+    let varint = |at: &mut usize| -> Option<u64> {
+        let mut v = 0;
+        for shift in (0..64).step_by(7) {
+            let b = *payload.get(*at)?;
+            *at += 1;
+            v |= u64::from(b & 0x7f) << shift;
+            if b < 0x80 { return Some(v) }
+        }
+        None
+    };
+    while at < payload.len() {
+        let key = varint(&mut at)?;
+        match key & 7 {
+            0 => { varint(&mut at)?; }
+            1 => at += 8,
+            2 => {
+                let n = varint(&mut at)? as usize;
+                let bytes = payload.get(at..at + n)?;
+                if key >> 3 == 5 { sound = std::str::from_utf8(bytes).ok(); }
+                at += n;
+            }
+            5 => {
+                let v = f32::from_le_bytes(payload.get(at..at + 4)?.try_into().ok()?);
+                if let Some(slot) = (key >> 3).checked_sub(2).and_then(|f| pos.get_mut(f as usize)) { *slot = v; }
+                at += 4;
+            }
+            _ => return None,
+        }
+    }
+    Some((pos, sound?))
+}
 fn event_position(event: &awpy::GameEvent) -> Option<[f32;3]> {
     let get = |key| event.keys.iter().find(|(k,_)| k==key)?.1.parse::<f32>().ok();
     let pos = [get("x")?,get("y")?,get("z")?];
@@ -294,7 +332,7 @@ impl Demo {
             use std::hash::{DefaultHasher, Hash, Hasher};
             let mut h = DefaultHasher::new();
             (path.canonicalize().ok(), meta.len(), meta.modified().ok()).hash(&mut h);
-            d.cache_dir().join(format!("v15-{:016x}.bin", h.finish()))
+            d.cache_dir().join(format!("v16-{:016x}.bin", h.finish()))
         });
         if let Some(file) = &cache
             && let Ok(raw) = fs::read(file)
@@ -464,6 +502,11 @@ impl Demo {
             };
             if let Some(pos) = event_position(e) {detonations.push((e.tick,pos,kind));}
         }
+        let mut heavy: Vec<(i32, [f32; 3])> = raw.iter().filter(|e| e.name == "CS_UM_WeaponSound")
+            .filter_map(|e| weapon_sound(&e.payload).map(|(pos, sound)| (e.tick, pos, sound)))
+            .filter(|(_, _, sound)| sound.starts_with("Weapon_Knife.") && (sound.contains("Heavy") || sound.ends_with(".Stab")))
+            .map(|(tick, pos, _)| (tick, pos)).collect();
+        heavy.dedup_by(|a, b| a.0 == b.0 && Vec3::from(a.1).distance(Vec3::from(b.1)) < 1.);
         // Older recordings may lack the named detonation events.
         for kind in [1,2] {
             if detonations.iter().any(|e| e.2==kind) {continue}
@@ -629,7 +672,14 @@ impl Demo {
             start:e.start, end:e.end, item:"decoy".into(), pos:e.pos, yaw:0., planted:false
         }));
         drops.sort_by_key(|d| d.start);
+        // The sound plays at the attacker's origin: the nearest pawn is the attacker.
+        let stabs = heavy.iter().filter_map(|&(tick, pos)| {
+            let at = Vec3::from(pos);
+            tracks.iter().filter_map(|t| Some((t.id, t.at(tick as f32)?.pos().distance(at))))
+                .filter(|(_, d)| *d < 48.).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(id, _)| (tick, id))
+        }).collect();
         let demo = Demo {
+            stabs,
             decoys,
             detonations,
             hz,
@@ -684,6 +734,23 @@ impl Demo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn weapon_sound_reads_origin_and_name() {
+        // CS_UM_WeaponSound as recorded at he_molly 1910: entidx 393, origin, name, timestamp.
+        let mut msg = vec![8, 137, 3];
+        for (key, v) in [(21u8, -1313.6f32), (29, 2213.4), (37, 38.4)] {
+            msg.push(key);
+            msg.extend(v.to_le_bytes());
+        }
+        let name = b"Weapon_Knife.Swish.Heavy";
+        msg.extend([42, name.len() as u8]);
+        msg.extend(name);
+        msg.extend([53, 0, 200, 153, 66]);
+        let (pos, sound) = weapon_sound(&msg).unwrap();
+        assert_eq!(pos, [-1313.6, 2213.4, 38.4]);
+        assert_eq!(sound, "Weapon_Knife.Swish.Heavy");
+        assert!(weapon_sound(&msg[..10]).is_none());
+    }
     fn pair() -> Track {
         Track {
             id: 1,
