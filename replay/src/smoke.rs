@@ -364,10 +364,12 @@ pub fn frame(d: &Demo, clouds: &[Cloud], t: f32) -> Vec<Volume> {
             let tunnels = cloud.shots[..end]
                 .iter()
                 .rev()
-                .take_while(|s| t - (s.tick as f32) < 0.32 * d.hz)
+                .take_while(|s| t - (s.tick as f32) < 0.6 * d.hz)
                 .take(4)
                 .map(|s| {
-                    let r = 9. * (1. - (t - s.tick as f32) / (0.32 * d.hz));
+                    // sm4 13975..14000: CS2 holds each channel open for a
+                    // quarter second, and it has refilled by +46 ticks.
+                    let r = 10. * (1. - ramp(0.25, 0.6, (t - s.tick as f32) / d.hz));
                     [
                         s.start.extend(r).into(),
                         s.delta.extend(s.delta.length_squared().recip()).into(),
@@ -392,9 +394,10 @@ pub fn frame(d: &Demo, clouds: &[Cloud], t: f32) -> Vec<Volume> {
 }
 
 pub fn opening(age: f32) -> f32 {
-    // The local void opens after the flash. The rest of the cloud stays
-    // low and dark well after this central channel has closed.
-    122. * ramp(0.12, 0.265, age) * (1. - ramp(0.46, 1.98, age))
+    // The local void opens after the flash. At Xbox (HE +95 ticks, 12990)
+    // CS2 still shows a wide gap with the floor in sunlight; it refills
+    // over the following second and a half.
+    150. * ramp(0.12, 0.265, age) * (1. - ramp(1.2, 3.0, age))
 }
 
 fn ramp(start: f32, end: f32, t: f32) -> f32 {
@@ -548,7 +551,8 @@ mod tests {
         assert!(opening(9. / 64.) < 10.);
         assert!(opening(18. / 64.) > 120.);
         assert_eq!(blast_response(0.3), [0., 1.]);
-        assert_eq!(opening(2.), 0.);
+        assert!(opening(95. / 64.) > 120.);
+        assert_eq!(opening(3.), 0.);
         assert!(blast_response(2.)[1] > 0.);
         assert_eq!(blast_response(3.), [0., 0.]);
     }

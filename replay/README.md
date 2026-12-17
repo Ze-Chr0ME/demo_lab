@@ -86,8 +86,9 @@ depth clips the smoke at walls and players. Spectator X-ray outlines remain visi
 through dense smoke. Growth, fading and disturbance are reconstructed from demo time,
 so seeking directly to a tick produces the same cloud. HE grenades leave
 a brief wake in smoke. At detonation a flash lights the cloud before a larger gap
-opens. The gap closes over about two seconds, with the top of the cloud recovering
-last. Gunfire leaves brief channels based on recorded impacts near the shooter's
+opens and sunlight reaches the floor through it. The gap closes after about three seconds, with the top of the cloud recovering
+last. Smoke reaches cells behind a corner only by flowing around it. A short march towards the sun
+shades each billow and the folds between them. Gunfire leaves channels that stay open for about half a second, based on recorded impacts near the shooter's
 aim, or the aim direction when impacts are missing. The recorded fade flag ends the cloud. The simulation approximates CS2's
 flow, team tint, lighting and timing. The demo records which cells smoke may reach, not
 a density field for each frame. Flashbangs flare and a flashed POV fades back in using the recorded blind
