@@ -221,6 +221,7 @@ pub struct Demo {
     pub items: Vec<String>,
     pub kills: Vec<Kill>,
     pub effects: Vec<Effect>,
+    pub smoke_data: Vec<crate::smoke::network::Recording>,
     pub impacts: Vec<(i32, [f32;3])>,
     pub shots: Vec<(i32, u64)>,
     /// Knife heavy attacks (right click): tick, attacker. They send no weapon_fire, only
@@ -378,7 +379,7 @@ impl Demo {
             use std::hash::{DefaultHasher, Hash, Hasher};
             let mut h = DefaultHasher::new();
             (path.canonicalize().ok(), meta.len(), meta.modified().ok()).hash(&mut h);
-            d.cache_dir().join(format!("v16-inferno2-{:016x}.bin", h.finish()))
+            d.cache_dir().join(format!("v16-inferno2-smoke1-{:016x}.bin", h.finish()))
         });
         if let Some(file) = &cache
             && let Ok(raw) = fs::read(file)
@@ -508,7 +509,7 @@ impl Demo {
             throws.iter().rev().find(|&&(at, id, _)| Some(id) == owner
                 && at <= tick + 2 && tick - at <= (hz * 4.) as i32).map(|t| t.2)
         };
-        let effects = projectiles
+        let effects: Vec<_> = projectiles
             .smokes
             .iter()
             .map(|s| Effect {
@@ -760,6 +761,10 @@ impl Demo {
                 .filter(|(_, d)| *d < 48.).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(id, _)| (tick, id))
         }).collect();
         let demo = Demo {
+            smoke_data: crate::smoke::network::read(&parser, &effects, last).unwrap_or_else(|e| {
+                eprintln!("Using map-derived smoke fields: {e}");
+                vec![]
+            }),
             stabs,
             decoys,
             detonations,

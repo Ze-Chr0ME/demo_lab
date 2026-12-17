@@ -1,6 +1,6 @@
 use crate::{
     demo::Demo,
-    render::{SmokeVolume, Sprite},
+    render::Sprite,
 };
 use glam::Vec3;
 
@@ -86,76 +86,14 @@ pub fn sprites(d: &Demo, t: f32) -> Vec<Sprite> {
     }
     out
 }
-/// A smoke's volume: sits on the ground, grows in over the first ~0.6 s.
-fn smoke_bounds(pos: Vec3, fade: f32) -> (Vec3, Vec3) {
-    let radii = Vec3::new(158., 158., 118.) * (0.25 + 0.75 * fade);
-    (pos + Vec3::Z * radii.z * 0.66, radii)
-}
-fn opening(age: f32) -> f32 {
-    // Quick expansion, followed by turbulent refill.
-    let x = ((age - 0.42) / 1.45).clamp(0., 1.);
-    218. * (age / 0.12).clamp(0., 1.) * (1. - x * x * (3. - 2. * x))
-}
-pub fn smokes(d: &Demo, t: f32) -> Vec<SmokeVolume> {
-    let tick = t as i32;
-    d.effects
-        .iter()
-        .filter(|e| e.smoke && tick >= e.start && tick < e.end)
-        .map(|e| {
-            let age = (t - e.start as f32) / d.hz;
-            let fade = (age * 1.7).min(1.).min((e.end as f32 - t) / d.hz).max(0.);
-            let (center, radii) = smoke_bounds(Vec3::from(e.pos), fade);
-            let mut holes = [[0.; 4]; 4];
-            let mut count = 0;
-            let mut insert = |p: Vec3, r: f32| {
-                if count < 4 && r > 0. && p.distance_squared(center) < (r + radii.x).powi(2) {
-                    holes[count] = p.extend(r).into();
-                    count += 1;
-                }
-            };
-            let end = d.detonations.partition_point(|b| b.0 <= tick);
-            for &(at, p, kind) in d.detonations[..end]
-                .iter()
-                .rev()
-                .take_while(|b| b.0 >= e.start && t - (b.0 as f32) < 2. * d.hz)
-            {
-                if kind == 2 {
-                    insert(p.into(), opening((t - at as f32) / d.hz));
-                }
-            }
-            // A passing HE cuts a much narrower, short-lived wake before detonation.
-            let end = d.flights.partition_point(|b| b.0 <= tick);
-            let mut prev = None;
-            for &(at, p, kind, _) in d.flights[..end]
-                .iter()
-                .rev()
-                .take_while(|b| b.0 >= e.start && t - (b.0 as f32) < 0.24 * d.hz)
-            {
-                let pos = Vec3::from(p);
-                if kind == 2 && prev.is_none_or(|q: Vec3| q.distance(pos) > 25.) {
-                    insert(pos, 40. * (1. - (t - at as f32) / (0.24 * d.hz)));
-                    prev = Some(pos);
-                }
-            }
-            SmokeVolume {
-                center,
-                radii,
-                age,
-                seed: (e.start % 97) as f32 * 1.37,
-                holes,
-                count,
-            }
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
     #[test]
     fn smoke_refills_and_decoy_stops() {
+        use crate::smoke::opening;
         assert_eq!(opening(-0.2), 0.);
-        assert!(opening(0.25) > 180.);
+        // The Xbox and mid-door clips retain a bank around the opening.
+        assert!((115.0..130.0).contains(&opening(0.25)));
         assert!(opening(1.) < opening(0.25));
         assert_eq!(opening(2.), 0.);
         let decoy = crate::demo::Decoy {
