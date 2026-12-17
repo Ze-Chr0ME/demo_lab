@@ -330,7 +330,7 @@ void main(){
     // Tilt the blast halo over the ground so the depth test doesn't slice
     // through its bright center on low detonations.
     if(params.y==17.){
-        u=normalize(mix(up, cross(vec3(0,0,1),right), params.w==0.?0.98:0.50));
+        u=normalize(mix(up, cross(vec3(0,0,1),right), params.w==0.?0.90:0.50));
     }
     vec3 w=center+(r*corner.x+u*corner.y)*params.x;
     gl_Position=vp*vec4(w,1);

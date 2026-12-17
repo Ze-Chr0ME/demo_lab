@@ -60,7 +60,7 @@ fn he(o: &mut Out, lights: &mut Vec<Light>, pos: Vec3, a: f32, scale: f32) {
     }
     // A smaller halo shines through the near side as the fireball expands.
     if a < 0.53 {
-        let k = (0.36 + 2.8 * a).min(0.82) * ((0.53 - a) / 0.32).min(1.);
+        let k = (0.59 + 1.8 * a).min(0.86) * ((0.53 - a) / 0.32).min(1.);
         o.add(17, c + Vec3::Z * 30., scale * (76. + 220. * a), a, 1., k);
     }
     // The smoke lobes are already visible against the first flash. Keep the
@@ -332,6 +332,14 @@ mod tests {
         he(&mut Out { sprites: &mut s }, &mut l, Vec3::ZERO, 0.05, 1.);
         assert_eq!(l.len(), 1);
         assert!(s.iter().any(|s| s.kind == 10));
+        s.clear();
+        l.clear();
+        he(&mut Out { sprites: &mut s }, &mut l, Vec3::ZERO, 0.4, 1.);
+        assert!(l.is_empty());
+        assert!(s.iter().any(|s| s.kind == 17));
+        s.clear();
+        he(&mut Out { sprites: &mut s }, &mut l, Vec3::ZERO, 0.8, 1.);
+        assert!(!s.is_empty() && s.iter().all(|s| s.kind == 8));
         let (mut s, mut l) = (vec![], vec![]);
         he(&mut Out { sprites: &mut s }, &mut l, Vec3::ZERO, 5., 1.);
         assert!(l.is_empty());
