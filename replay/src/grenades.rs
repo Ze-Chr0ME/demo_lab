@@ -179,6 +179,14 @@ fn flame_spots(e: &Effect, t: f32, hz: f32, out: &mut Vec<(Vec3, f32)>) {
     }
 }
 
+/// Growth of one flame spot. In the reference clips a new spot reaches full height
+/// within about four ticks of CInferno recording it.
+fn ignition(age: f32) -> f32 {
+    let x = (age / IGNITION).clamp(0., 1.);
+    x * x * (3. - 2. * x)
+}
+const IGNITION: f32 = 4. / 64.;
+
 /// Burning ground fire. Incendiaries burn white-hot with a teal start burst, Molotovs orange.
 /// CS2 fills the area between the inferno's flame spots with many small tongues (fire_core / fire_filler
 /// snapshots); here each spot gets a cluster and close neighbours get filler flames between them.
@@ -255,9 +263,14 @@ fn fire(o: &mut Out, lights: &mut Vec<Light>, e: &Effect, t: f32, hz: f32, spots
                 phase, 0.76, strength * (intensity - 0.65).min(0.55) * if teal { 0.98 } else { 0.34 });
         }
     };
+    // The burst outshines the first flames; they reach full strength as it clears.
+    let settle = {
+        let x = ((age - 0.15) / 0.55).clamp(0., 1.);
+        0.2 + 0.8 * x * x * (3. - 2. * x)
+    };
     let (mut lo, mut hi, mut sum) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN), Vec3::ZERO);
     for (i, &(p, fa)) in spots.iter().enumerate() {
-        let g = 1. - (-fa * 4.).exp();
+        let g = ignition(fa) * settle;
         // Dense clusters overlap in projection. Give isolated outer spots
         // more of the energy so the center retains individual bright cores.
         let density: f32 = spots.iter().map(|(q, qa)| {
@@ -302,7 +315,7 @@ fn fire(o: &mut Out, lights: &mut Vec<Light>, e: &Effect, t: f32, hz: f32, spots
         for (k, &(q, qa)) in spots[i + 1..].iter().enumerate() {
             let d = p.distance(q);
             if d < 75. {
-                let g2 = g.min(1. - (-qa * 4.).exp());
+                let g2 = g.min(ignition(qa));
                 let f = base * 13. + k as f32 * 3.1;
                 tongue(o, p.lerp(q, 0.3 + 0.4 * hash(f)), g2, f + 100., intensity);
             }
@@ -402,6 +415,13 @@ mod tests {
             assert!(sprites.iter().all(|s| matches!(s.kind, 1 | 16)));
             assert!(lights.is_empty() && spots.is_empty());
         }
+    }
+
+    #[test]
+    fn flame_spots_ignite_within_a_few_ticks() {
+        assert_eq!(ignition(0.), 0.);
+        assert!(ignition(2. / 64.) > 0.4);
+        assert_eq!(ignition(5. / 64.), 1.);
     }
 
     #[test]
