@@ -6,7 +6,7 @@
 //! 0 Molotov flame sheet, 9 incendiary flame sheet (HDR), 1 glow, 2 puff,
 //! 7 flashbang flare, 8 HE smoke sheet, 10 HE fireball sheet, 11 incendiary spray,
 //! 12 Molotov spray, 13 burning vapor, 14 scorch decal, 15 spark streak, 16 teal glow,
-//! 17 HE flash.
+//! 17 HE flash, 18 thin spark streak (teal when seed >= 1000).
 use crate::{demo::{Demo, Effect}, render::Sprite};
 use glam::Vec3;
 
@@ -58,8 +58,8 @@ mod smoke_sprites {
 
     pub(super) fn he(o: &mut Out, p: Vec3, radius: f32, age: f32, life: f32, seed: f32, spread: f32) {
         if HE {
-            let fade = ((life - age) / (life - 0.48)).clamp(0., 1.);
-            o.add(8, p, radius, age / life, seed, (0.18 + 0.44 * spread * spread) * fade * (0.4 + 0.6 * (age / 0.3).min(1.)));
+            let fade = ((life - age) / (life - 0.42)).clamp(0., 1.);
+            o.add(8, p, radius, age / life, seed, (0.2 + 0.55 * spread * spread) * fade * (0.4 + 0.6 * (age / 0.3).min(1.)));
         }
     }
 
@@ -77,71 +77,116 @@ fn he(o: &mut Out, lights: &mut Vec<Light>, pos: Vec3, a: f32, scale: f32) {
     let c = pos + Vec3::Z * 12. * scale;
     // explosion_hegrenade_light is short-lived. The surrounding glow comes
     // from the flare, not from keeping the nearby walls lit as the smoke rises.
+    // In the clips the first frames light the walls white before the fireball
+    // takes over and the light turns orange.
+    let white = 1. - (a / 0.14).clamp(0., 1.);
     if a < 0.225 {
         let k = 1. - a / 0.225;
+        let color = Vec3::new(1., 0.42, 0.13).lerp(Vec3::new(1., 0.62, 0.36), white);
         lights.push(Light {
             pos: c + Vec3::Z * 30. * scale,
-            radius: 340. * scale,
-            color: Vec3::new(1., 0.42, 0.13) * 1.35 * k,
+            radius: (300. - 80. * white) * scale,
+            color: color * (1.35 + 0.25 * white) * k,
         });
         o.add(17, c + Vec3::Z * 12., scale * (235. + 250. * a), a, 0., (k * 2.8).min(1.));
         // Upright bloom around the blast. It peaks as the fireball expands and
         // lights the air above it, where the ground-tilted halo cannot reach.
         let bloom = (0.3 + 0.7 * (a / 0.1).min(1.)) * (1. - ((a - 0.12) / 0.1).clamp(0., 1.));
         o.add(1, c + Vec3::Z * 45. * scale, scale * 210., a, 0.6, 0.32 * bloom);
+        // White-hot core of the first frames, above the ground halo.
+        o.add(1, c + Vec3::Z * 26. * scale, scale * 150., a, 0.95, 0.2 * white);
     }
     // A smaller halo shines through the near side as the fireball expands.
     if a < 0.53 {
         let k = (0.59 + 1.8 * a).min(0.8) * ((0.53 - a) / 0.32).min(1.);
         o.add(17, c + Vec3::Z * 30., scale * (76. + 220. * a), a, 1., k);
     }
+    // explosion_hegrenade_fire_jet: a few tall tongues shoot up out of the
+    // fireball during its first few frames.
+    if a < 0.22 {
+        let rise = 1. - (-a * 22.).exp();
+        let k = (a / 0.03).min(1.) * (1. - a / 0.22);
+        for i in 0..4 {
+            let f = i as f32;
+            let (sn, cs) = (f * 2.1 + 0.4).sin_cos();
+            let h = scale * (46. + 28. * hash(f + 21.)) * (0.35 + 0.65 * rise);
+            let p = c + Vec3::new(sn * 18., cs * 18., 0.) * scale + Vec3::Z * (40. * scale + h * 0.95);
+            o.add(0, p, h, (a / 0.22 + hash(f)).fract(), f + 3., 1.1 * k);
+        }
+    }
     // The smoke lobes are already visible against the first flash. Keep the
     // low ones near the ground while the upper ones climb and cool first.
     if !smoke_sprites::HE && a >= 0.66 {
         return;
     }
-    let spread = 1. - (-a * 6.).exp();
+    let spread = 1. - (-a * 14.).exp();
     for i in 0..14 {
         let f = i as f32;
-        let life = 1.3 + 0.55 * hash(f + 11.);
+        let height = hash(f + 5.);
+        // Upper lobes clear first. Low wisps stay along the ground.
+        let life = 1.0 + 0.5 * hash(f + 11.) - 0.2 * height;
         if a >= life {
             continue;
         }
         let (sn, cs) = (f * 2.39996 + 0.7).sin_cos();
-        let height = hash(f + 5.);
-        let reach = 18. + 35. * hash(f + 2.);
-        let off = Vec3::new(sn * reach, cs * reach, height * 85. + 4.);
-        let p = c + scale * (off * (0.42 + 0.58 * spread) + Vec3::Z * a * height * 43.);
-        let radius = scale * (53. + 35. * hash(f + 9.)) * (0.42 + 0.58 * spread);
+        let reach = 26. + 40. * hash(f + 2.);
+        let off = Vec3::new(sn * reach, cs * reach, height * 62. + 4.);
+        let p = c + scale * (off * (0.42 + 0.58 * spread) + Vec3::Z * a * height * 24.);
+        let radius = scale * (50. + 32. * hash(f + 9.)) * (0.42 + 0.58 * spread);
         smoke_sprites::he(o, p, radius, a, life, f, spread);
-        if a < 0.66 {
-            let t = a / 0.66;
+        // Upper lobes burn out first and leave the soot cap.
+        let burn = 0.66 - 0.16 * height;
+        if a < burn {
+            let t = a / burn;
             // Pair flame and smoke at the same depth so each lobe glows
             // from within, including those on the near side of the blast.
-            o.add(10, p, radius * 1.35, t, f, (1.2 - height * 0.78) * (1. - t * t));
+            o.add(10, p, radius * 1.3, t, f, (1.2 - height * 0.78) * (1. - t * t));
         }
     }
-    // Spark trails: gravity -500, ~0.5 s.
+    // Soot lobes cap the fireball and outlast it: dark, alpha blended,
+    // drifting up while the core still burns underneath.
+    if smoke_sprites::HE && (0.08..1.25).contains(&a) {
+        for i in 0..9 {
+            let f = i as f32 + 40.;
+            let born = 0.15 + 0.1 * hash(f);
+            let life = 0.95 + 0.3 * hash(f + 1.);
+            let age = a - born;
+            if !(0. ..life).contains(&age) {
+                continue;
+            }
+            let (sn, cs) = (f * 2.39996).sin_cos();
+            let reach = 22. + 46. * hash(f + 2.);
+            let grow = 1. - (-age * 5.).exp();
+            let up = 58. + 50. * hash(f + 3.);
+            let p = c + scale * (Vec3::new(sn * reach, cs * reach, up) * (0.55 + 0.45 * grow) + Vec3::Z * age * 22.);
+            let radius = scale * (44. + 30. * hash(f + 4.)) * (0.5 + 0.5 * grow);
+            let k = (age / 0.1).min(1.) * ((life - age) / 0.45).min(1.);
+            o.add(8, p, radius, 0.45 + age / life * 0.55, f, 0.9 * k);
+        }
+    }
+    // Spark trails: long white streaks that arc down under gravity.
     if a < 0.6 {
-        for i in 0..12 {
+        for i in 0..10 {
             let f = i as f32;
-            let life = 0.35 + 0.25 * hash(f + 13.);
+            let life = 0.32 + 0.26 * hash(f + 13.);
             if a >= life {
                 continue;
             }
             let (s, cs) = (f * 2.4 + 0.3).sin_cos();
-            let v = Vec3::new(cs, s, 0.35 + 0.9 * hash(f + 17.)) * (420. + 330. * hash(f + 19.));
-            // A bright leading streak breaks up into tiny trailing flecks.
-            for j in 0..6 {
+            let v = Vec3::new(cs, s, 0.3 + 1.1 * hash(f + 17.)) * (560. + 520. * hash(f + 19.));
+            let vel = v - Vec3::Z * 500. * a;
+            let p = c + (v * a - Vec3::Z * 250. * a * a) * scale;
+            let k = (1. - a / life) * ((a - 0.03) / 0.06).clamp(0., 1.);
+            // The streak trails behind its head.
+            o.axis(18, p - vel * 0.04 * scale, vel, scale * vel.length() * 0.04, a, f, 1.1 * k);
+            for j in 1..3 {
                 let seed = f + j as f32 * 4.7;
-                let dt = a - j as f32 * 0.014;
+                let dt = a - j as f32 * 0.03;
                 if dt <= 0. {
                     break;
                 }
-                let p = c + (v * dt - Vec3::Z * 250. * dt * dt) * scale;
-                let len = if j == 0 { 14. } else { 1.5 + 4. * hash(seed) };
-                let k = (1. - a / life) * (1. - j as f32 * 0.14);
-                o.axis(15, p, v - Vec3::Z * 500. * dt, scale * len, a, seed, 1.35 * k);
+                let q = c + (v * dt - Vec3::Z * 250. * dt * dt) * scale;
+                o.axis(18, q, v - Vec3::Z * 500. * dt, scale * (3. + 5. * hash(seed)), a, seed, 0.8 * k);
             }
         }
     }

@@ -310,6 +310,7 @@ fn link(g: &gl::Context, vert: &str, frag: &str) -> Result<gl::Program> {
 }
 
 mod smoke;
+const SPRITE_DEPTH_UNIT: u32 = 12;
 const SPRITE_VERT: &str = r#"#version 330 core
 layout(location=0) in vec3 center;
 layout(location=1) in vec4 cell;
@@ -324,6 +325,7 @@ out vec2 uv;
 out vec2 flame_uv;
 flat out vec4 p;
 out float a;
+out vec3 world;
 void main(){
     vec2 corner=vec2(gl_VertexID & 1,gl_VertexID >> 1)*2.-1.;
     bounds=crop;
@@ -339,11 +341,11 @@ void main(){
         vec3 n=cell.xyz;
         r=normalize(cross(n,abs(n.z)<0.95?vec3(0,0,1):vec3(0,1,0)));
         u=cross(n,r);
-    }else if(params.y==3. || params.y==15.){
+    }else if(params.y==3. || params.y==15. || params.y==18.){
         vec2 d=vec2(dot(cell.xyz,right),dot(cell.xyz,up));
         d=length(d)>0.01?normalize(d):vec2(1.,0.);
         r=right*d.x+up*d.y;
-        u=(up*d.x-right*d.y)*(params.y==15.?0.042:0.18);
+        u=(up*d.x-right*d.y)*(params.y==15.?0.042:params.y==18.?0.02:0.18);
     }
     // Tilt the blast halo over the ground so the depth test doesn't slice
     // through its bright center on low detonations.
@@ -352,6 +354,7 @@ void main(){
     }
     vec3 w=center+(r*corner.x+u*corner.y)*params.x;
     gl_Position=vp*vec4(w,1);
+    world=w;
     uv=corner; p=params; a=alpha;
 }"#;
 const SPRITE_FRAG: &str = r#"#version 330 core
@@ -366,11 +369,30 @@ uniform sampler2D spray;
 uniform sampler2D flare;
 flat in vec4 p;
 in float a;
+in vec3 world;
+uniform sampler2D scene;
+uniform mat4 inv_vp;
+uniform vec3 eye;
+uniform vec4 origin;
 out vec4 finalColor;
 float hash(vec2 q){ return fract(sin(dot(q,vec2(127.1,311.7)))*43758.5453); }
 float noise(vec2 x){ vec2 i=floor(x),f=fract(x); f=f*f*(3.-2.*f);
     return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y); }
+void shade();
 void main(){
+    shade();
+    // Soft particles: fade volumes as they approach the opaque surface
+    // behind them. Decals lie on the surface and keep their full alpha.
+    float kind=p.y;
+    if(kind==4. || kind==5. || kind==6. || kind==14.) return;
+    vec2 s=(gl_FragCoord.xy-origin.xy)/origin.zw;
+    float z=texelFetch(scene,ivec2(gl_FragCoord.xy-origin.xy),0).r;
+    vec4 q=inv_vp*vec4(vec3(s,z)*2.-1.,1.);
+    float gap=distance(eye,q.xyz/q.w)-distance(eye,world);
+    float range=kind==15.||kind==18.||kind==3.?3.:clamp(p.x*0.45,6.,70.);
+    finalColor*=clamp(gap/range,0.,1.);
+}
+void shade(){
     float kind=p.y, age=p.z, seed=p.w;
     bool textured=bounds.z>0.;
     if(textured && (any(lessThan(flame_uv,bounds.xy)) || any(greaterThan(flame_uv,bounds.zw)))) discard;
@@ -420,9 +442,10 @@ void main(){
     }else if(kind==17.){
         // Composite the bright core as a bounded glow in display space.
         float d=exp(-dot(uv,uv)*(seed==0.?5.:3.))*a*(1.-smoothstep(0.72,1.,length(uv)));
-        vec3 c=mix(vec3(1.,0.63,0.31),vec3(1.,0.96,0.84),sqrt(d));
+        // White-hot for the first few frames, then the warm fireball glow.
+        vec3 c=mix(mix(vec3(1.,0.80,0.56),vec3(1.,0.63,0.31),smoothstep(0.06,0.18,age)),vec3(1.,0.98,0.93),sqrt(d));
         if(seed>0.){
-            c=mix(vec3(1.,0.92,0.78),vec3(1.,0.42,0.06),smoothstep(0.13,0.26,age));
+            c=mix(vec3(1.,0.92,0.78),vec3(1.,0.52,0.10),smoothstep(0.18,0.40,age));
         }
         finalColor=vec4(c*d,d*0.98);
     }else if(kind==13.){
@@ -467,6 +490,10 @@ void main(){
     }else if(kind==15.){
         float glow=exp(-uv.y*uv.y*5.)*(1.-abs(uv.x))*a;
         finalColor=vec4(vec3(1.,0.86,0.56)*glow,0.);
+    }else if(kind==18.){
+        float glow=exp(-uv.y*uv.y*4.)*(1.-abs(uv.x))*a;
+        vec3 c=seed>=1000.?vec3(0.30,1.,0.88):vec3(1.,0.93,0.74);
+        finalColor=vec4(c*glow,0.);
     }else if(kind==16.){
         float d=exp(-dot(uv,uv)*6.)*a;
         finalColor=vec4(vec3(0.28,1.,0.95)*d,0.);
@@ -520,6 +547,10 @@ struct Sprites {
     vao: gl::VertexArray,
     buf: gl::Buffer,
     u: [gl::UniformLocation; 3],
+    /// Opaque depth snapshot for soft particles, and its size.
+    depth: gl::Texture,
+    depth_size: std::sync::Mutex<[i32; 2]>,
+    soft: [gl::UniformLocation; 3],
 }
 const GREY_VERT: &str = r#"#version 330 core
 void main(){
@@ -906,7 +937,10 @@ impl Renderer {
                     g.tex_parameter_i32(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, gl::LINEAR as i32);
                     sheets[i] = Some((tex, sheet.sequences));
                 }
-                Sprites { program, vao, buf, u, sheets }
+                g.uniform_1_i32(g.get_uniform_location(program, "scene").as_ref(), SPRITE_DEPTH_UNIT as i32);
+                let depth = g.create_texture().map_err(anyhow::Error::msg)?;
+                let soft = ["inv_vp", "eye", "origin"].map(|n| g.get_uniform_location(program, n).unwrap());
+                Sprites { program, vao, buf, u, sheets, depth, depth_size: Default::default(), soft }
             };
             let shadow = |size: i32| -> Result<Shadow> {
                 let depth = g.create_texture().map_err(anyhow::Error::msg)?;
@@ -1094,6 +1128,25 @@ impl Renderer {
             g.uniform_matrix_4_f32_slice(Some(&s.u[0]), false, &v.vp.to_cols_array());
             g.uniform_3_f32(Some(&s.u[1]), right.x, right.y, right.z);
             g.uniform_3_f32(Some(&s.u[2]), up.x, up.y, up.z);
+            // Snapshot opaque depth so particles fade where they meet the map
+            // instead of cutting it along a straight line.
+            let mut vp = [0i32; 4];
+            g.get_parameter_i32_slice(gl::VIEWPORT, &mut vp);
+            g.active_texture(gl::TEXTURE0 + SPRITE_DEPTH_UNIT);
+            g.bind_texture(gl::TEXTURE_2D, Some(s.depth));
+            let mut size = s.depth_size.lock().unwrap_or_else(|e| e.into_inner());
+            if *size != [vp[2], vp[3]] {
+                g.tex_image_2d(gl::TEXTURE_2D, 0, gl::DEPTH_COMPONENT24 as i32, vp[2], vp[3], 0,
+                    gl::DEPTH_COMPONENT, gl::UNSIGNED_INT, None);
+                for p in [gl::TEXTURE_MIN_FILTER, gl::TEXTURE_MAG_FILTER] {
+                    g.tex_parameter_i32(gl::TEXTURE_2D, p, gl::NEAREST as i32);
+                }
+                *size = [vp[2], vp[3]];
+            }
+            g.copy_tex_sub_image_2d(gl::TEXTURE_2D, 0, 0, 0, vp[0], vp[1], vp[2], vp[3]);
+            g.uniform_matrix_4_f32_slice(Some(&s.soft[0]), false, &inv.to_cols_array());
+            g.uniform_3_f32(Some(&s.soft[1]), v.eye.x, v.eye.y, v.eye.z);
+            g.uniform_4_f32(Some(&s.soft[2]), vp[0] as f32, vp[1] as f32, vp[2] as f32, vp[3] as f32);
             g.enable(gl::BLEND);
             g.blend_func(gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
             g.depth_mask(false);
