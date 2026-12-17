@@ -44,7 +44,7 @@ impl Cache {
         let dirs = directories::ProjectDirs::from("", "", "DustReplay")?;
         let mut h = DefaultHasher::new();
         // Bump when layout or preprocessing changes, even for equal-size vertices.
-        (3u32, size_of::<Vertex>(), dir.canonicalize().ok()?).hash(&mut h);
+        (4u32, size_of::<Vertex>(), dir.canonicalize().ok()?).hash(&mut h);
         for path in [MAP, "pak01_dir.vpk"] {
             let meta = dir.join(path).metadata().ok()?;
             (meta.len(), meta.modified().ok()?).hash(&mut h);

@@ -542,15 +542,40 @@ struct Geometry {
 fn source([y, z, x]: [f32; 3]) -> Vec3 {
     Vec3::new(x, y, z)
 }
+// heatel exposes the UV sets but drops the draw's lighting flag. Dust II
+// uses UV1 for material detail on some props, including the mudbrick towers.
+// Match MDAT against the selected mesh because a model can also embed other LODs.
+fn lightmap_flags(resource: &Resource, mesh: &heatel::model::Mesh) -> Option<Vec<bool>> {
+    resource.blocks().iter().filter(|b| &b.kind == b"MDAT").find_map(|block| {
+        let data = heatel::kv3::decode(resource.bytes(block)).ok()?.root;
+        let calls = array(&data, "m_sceneObjects").iter()
+            .flat_map(|obj| array(obj, "m_drawCalls"));
+        let mut flags = Vec::new();
+        for (i, call) in calls.enumerate() {
+            let draw = mesh.primitives.get(i)?;
+            if call.get("m_material")?.as_str()? != draw.material
+                || call.get("m_nIndexCount")?.as_u64()? != draw.indices.len() as u64
+            {
+                return None;
+            }
+            flags.push(call.get("m_bHasBakedLightingFromLightMap")
+                .and_then(Value::as_bool).unwrap_or(false));
+        }
+        (flags.len() == mesh.primitives.len()).then_some(flags)
+    })
+}
+
 impl Geometry {
     fn add(
         &mut self,
         model: &Model,
+        resource: &Resource,
         instances: &[Placement],
         materials: &HashMap<String, Option<Surface>>,
         scale: f32,
     ) {
         for mesh in &model.meshes {
+            let flags = lightmap_flags(resource, mesh);
             let mut remap = Vec::<u32>::new();
             for p in instances {
                 let draws = if let Some(i) = p.draw {
@@ -558,7 +583,7 @@ impl Geometry {
                 } else {
                     &mesh.primitives
                 };
-                for draw in draws {
+                for (offset, draw) in draws.iter().enumerate() {
                     let Some(Some(s)) = materials.get(&draw.material) else {
                         continue;
                     };
@@ -579,7 +604,10 @@ impl Geometry {
                     if uv.len() != vb.positions.len() {
                         continue;
                     }
-                    let lm = attrs.uvs.last().filter(|_| attrs.uvs.len() > 1);
+                    let index = p.draw.unwrap_or(0) + offset;
+                    let lm = attrs.uvs.last().filter(|_| {
+                        attrs.uvs.len() > 1 && flags.as_ref().is_none_or(|f| f[index])
+                    });
                     // Hammer's vertex paint (VertexPaintBlendParams): x blends towards layer 2.
                     let paint = attrs.extra.iter().chain(&vb.extra)
                         .find(|a| a.name == "_TEXCOORD_4" && a.values.len() == vb.positions.len())
@@ -684,7 +712,8 @@ impl World {
         let mut materials = HashMap::new();
         for (name, instances) in placements {
             let bytes = a.read(&name).with_context(|| name.clone())?;
-            let model = Model::read(&Resource::parse(&bytes)?)?;
+            let resource = Resource::parse(&bytes)?;
+            let model = Model::read(&resource)?;
             for mesh in &model.meshes {
                 for draw in &mesh.primitives {
                     let path = &draw.material;
@@ -697,7 +726,7 @@ impl World {
                     }
                 }
             }
-            geometry.add(&model, &instances, &materials, scale);
+            geometry.add(&model, &resource, &instances, &materials, scale);
         }
         let steps = std::mem::take(&mut geometry.steps);
         let names = std::mem::take(&mut geometry.names);
