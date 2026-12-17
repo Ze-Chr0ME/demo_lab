@@ -163,7 +163,7 @@ impl Lighting {
         // Scene-referred scale between the baked lightmaps and CS2's exposure,
         // measured against CS2 frames of the same cameras (shadowed and sunlit
         // surfaces agree on it). Dust II's curve is nearly linear (x / white).
-        settings.exposure *= 1.41;
+        settings.exposure *= 1.51;
         settings
     }
 }
@@ -628,20 +628,6 @@ impl Geometry {
                                 let light = lm.map_or([0, 0], |l| {
                                     l[i].map(|u| (u * scale * 65535.).clamp(1., 65535.) as u16)
                                 });
-                                let n = vb
-                                    .normals
-                                    .as_ref()
-                                    .or(attrs.normals.as_ref())
-                                    .and_then(|a| a.get(i))
-                                    .map_or(Vec3::Z, |&v| {
-                                        p.matrix.transform_vector3(source(v)).normalize_or_zero()
-                                    });
-                                let facing = n.dot(Vec3::new(-0.4, -0.36, 0.84)).max(0.);
-                                let shade = if lm.is_some() {
-                                    0.42 + 0.58 * facing
-                                } else {
-                                    0.65 + 0.4 * facing
-                                };
                                 let [r, g, b] = (tint * 255.).to_array().map(|x| x as u8);
                                 remap[i] = self.vertices.len() as u32;
                                 lo = lo.min(i);
@@ -652,7 +638,7 @@ impl Geometry {
                                     uv: uv[i],
                                     detail: s.detail,
                                     light,
-                                    tint: [r, g, b, (shade * 240.) as u8],
+                                    tint: [r, g, b, 255],
                                     layer: if s.alpha { -1. - s.layer } else { s.layer },
                                     blend: paint.map_or([0; 4], |a| [
                                         s.layer2 as u16 + 1,

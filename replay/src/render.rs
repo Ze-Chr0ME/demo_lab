@@ -65,7 +65,8 @@ vec3 atmosphere(vec3 rgb,vec3 p){
     float d=clamp((distance(p,camera)-fog.x)/max(fog.y-fog.x,1.),0.,1.);
     if(d>0.){
         vec3 haze=has_sky ? textureLod(sky,p-camera,0.).rgb*sky_gain : vec3(0.85,0.78,0.7);
-        rgb=mix(rgb,haze,pow(d,fog.z)*fog.w);
+        // Max opacity caps the fog density, including across the miniature world.
+        rgb=mix(rgb,haze,min(pow(d,fog.z),fog.w));
     }
     return grade(rgb);
 }
@@ -84,6 +85,8 @@ uniform sampler2DArray tiles;
 uniform sampler2D irradiance;
 uniform sampler2D shadows;
 uniform vec4 lamps[4];
+uniform sampler2DShadow statics;
+uniform mat4 static_light;
 uniform sampler2DShadow players;
 uniform mat4 player_light;
 uniform mat4 inv_vp;
@@ -155,7 +158,7 @@ void main(){
         }
         vec3 albedo=linearize(rgb*surface.rgb);
         vec3 a=dFdx(local),b=dFdy(local),n=normalize(cross(a,b));
-        vec3 diffuse=vec3(color.a*color.a);
+        vec3 diffuse;
         float direct=1., specular=0., relief=0.;
         if(light.x>0.){
             // Dust II's bakedshadowindex 0 stores linear occlusion (1 = blocked).
@@ -165,6 +168,11 @@ void main(){
             diffuse=texture(irradiance,light).rgb;
             if(visibility.g>0.) diffuse+=downlight(lamps[0],lamps[1],n,visibility.g);
             if(visibility.b>0.) diffuse+=downlight(lamps[2],lamps[3],n,visibility.b);
+        }else{
+            // Props without a baked UV set still receive the map's sun.
+            // Reuse the static depth atlas to keep indoor props in shade.
+            direct=shade(statics,static_light,local+n*1.5,0.0006,1./4096.);
+            diffuse=mix(vec3(0.28,0.26,0.24),vec3(0.55,0.56,0.58),direct);
         }
         if(detail>=0.){
             // Derivative cotangent frame supports the map's split streams and mirrored UVs.
@@ -181,8 +189,7 @@ void main(){
             specular=pow(max(dot(m,h),0.),mix(9.,110.,gloss*gloss))
                      *(0.025+0.26*gloss)*max(dot(m,sun),0.)*direct;
         }
-        if(light.x>0.) diffuse+=sunlight*max(0.,dot(n,sun)+relief)*direct;
-        else diffuse*=max(0.2,1.+relief);
+        diffuse+=sunlight*max(0.,dot(n,sun)+relief)*direct;
         rgb=albedo*diffuse+specular;
     }
     finalColor=vec4(atmosphere(rgb,local),1.);
@@ -937,6 +944,9 @@ impl Renderer {
             let static_light = light_matrix((lo + hi) * 0.5, (hi - lo).truncate().length() * 0.5);
             g.use_program(Some(program));
             g.uniform_1_i32(g.get_uniform_location(program, "players").as_ref(), 4);
+            g.uniform_1_i32(g.get_uniform_location(program, "statics").as_ref(), 3);
+            g.uniform_matrix_4_f32_slice(g.get_uniform_location(program, "static_light").as_ref(),
+                false, &static_light.to_cols_array());
             let map_player_light = g.get_uniform_location(program, "player_light").unwrap();
             let map_inv_vp = g.get_uniform_location(program, "inv_vp").unwrap();
             let correction = if let Some((dim, data)) = world.lighting.correction {
