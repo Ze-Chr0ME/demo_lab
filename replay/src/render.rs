@@ -374,7 +374,7 @@ void main(){
             float d=t*a*(0.66+0.44*core);
             // Let hot tongues partially occlude those behind them, keeping
             // the flame sheet legible even when seen through several rows.
-            finalColor=kind==9.?vec4(c*d*2.34,min(0.86,d*1.04)):vec4(c*d*1.35,d*0.25);
+            finalColor=kind==9.?vec4(c*d*2.34,min(0.86,d*1.04)):vec4(c*d*1.18,d*0.35);
             return;
         }
         // Flame: soft tongue licked upward by scrolling noise; hot core, orange body, dim tips.

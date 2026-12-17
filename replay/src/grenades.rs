@@ -222,7 +222,7 @@ fn fire(o: &mut Out, lights: &mut Vec<Light>, e: &Effect, t: f32, hz: f32, spots
             // Light scattered around isolated tips at the perimeter.
             let teal = f % 9. == 8.;
             o.add(if teal { 16 } else { 1 }, p + Vec3::Z * h * 0.62, h * 1.65,
-                phase, 0.76, strength * (intensity - 0.65).min(0.55) * if teal { 0.94 } else { 0.30 });
+                phase, 0.76, strength * (intensity - 0.65).min(0.55) * if teal { 0.98 } else { 0.34 });
         }
     };
     let (mut lo, mut hi, mut sum) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN), Vec3::ZERO);
@@ -253,7 +253,7 @@ fn fire(o: &mut Out, lights: &mut Vec<Light>, e: &Effect, t: f32, hz: f32, spots
             for j in 0..3 {
                 let f = 180. + i as f32 * 3. + j as f32;
                 let offset = outward * (24. + 24. * hash(f)) + outward.perp() * (22. * (j as f32 - 1.));
-                tongue(o, p + (offset * g).extend(0.), g, f, edge * (0.53 + 0.4 * hash(f + 1.)));
+                tongue(o, p + (offset * g).extend(0.), g, f, edge * (0.72 + 0.48 * hash(f + 1.)));
             }
         }
         // Taller, brighter central flames persist over the point of impact.
