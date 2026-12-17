@@ -330,7 +330,9 @@ impl Viewer {
             })
             .collect()
     }
-    pub(super) fn hud(&self, ui: &Ui, rect: Rect, p: Pose, poses: &[Option<Pose>]) {
+    /// The spectator HUD for the observed player. CS2 keeps it in a free camera too (he5, mo6),
+    /// and drops the dead player's status bar and weapon column (area5/death).
+    pub(super) fn hud(&self, ui: &Ui, rect: Rect, poses: &[Option<Pose>]) {
         let roster = self.roster(poses);
         let poses = &roster[..];
         let info = hudinfo::get();
@@ -340,13 +342,10 @@ impl Viewer {
         let cx = rect.width() / l.k / 2.;
         self.team_bar(&l, cx, poses, info);
         self.kill_feed(&l, info);
-        if self.free.is_some() {
-            if !self.transport {
-                return;
-            }
-            text(ui, rect.left_bottom() + vec2(20., -20.) * l.k, Align2::LEFT_BOTTOM, "FREE CAMERA   Drag to look · WASD · Q/E · Shift", 15. * l.k, CT_TEXT);
-            return;
+        if self.free.is_some() && self.transport {
+            text(ui, rect.left_bottom() + vec2(20., -46.) * l.k, Align2::LEFT_BOTTOM, "FREE CAMERA   Drag to look · WASD · Q/E · Shift", 15. * l.k, CT_TEXT);
         }
+        let Some(p) = poses[self.player] else { return };
         self.radar(&l, poses, p, info);
         self.round_banner(&l, cx);
         // Money, bottom left.
@@ -418,7 +417,7 @@ impl Viewer {
     fn card(&self, l: &L, x: f32, slot: usize, id: u64, q: Pose, info: Option<&hudinfo::Info>, kills: &[bool]) {
         let ui = l.ui;
         let alive = q.hp > 0;
-        let me = self.free.is_none() && slot == self.player;
+        let me = slot == self.player;
         let color = player_color(info, id);
         let w = 47.;
         // Equipment column background. The spectated player's column is their colour
@@ -675,10 +674,12 @@ impl Viewer {
         let paint = ui.painter();
         let radar = l.rect(4., 4., 245., 245.);
         let side = radar.width();
-        // Blurred-world backdrop (#000000a0) with the overview added on top (additive blend).
-        paint.rect_filled(radar, 0., Color::from_black_alpha(160));
+        // CS2 darkens a blurred copy of the world: a flat warm brown with a quarter of the world
+        // showing through stands in for the blur (he_molly 1960: backdrop (76, 66, 58) over sand).
+        // The overview is added on top at 80% (CS2's map is greyer than the raw texture).
+        paint.rect_filled(radar, 0., Color::from_rgba_premultiplied(28, 25, 23, 191));
         if let Some(tex) = &self.textures.radar {
-            paint.image(tex.id(), radar, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color::from_rgba_premultiplied(255, 255, 255, 0));
+            paint.image(tex.id(), radar, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color::from_rgba_premultiplied(204, 204, 204, 0));
         }
         paint.rect_stroke(radar, 0., Stroke::new(1. * l.k, alpha(CT_HUD, 0.9)));
         // Bombsite letters over the overview's site markers.
@@ -705,7 +706,7 @@ impl Viewer {
             if !radar.contains(c) {
                 continue;
             }
-            let me_ = self.free.is_none() && i == self.player;
+            let me_ = i == self.player;
             let col = if q.ct { Color::from_rgb(30, 210, 255) } else { Color::from_rgb(255, 221, 35) };
             if q.hp == 0 {
                 let k = 2.5 * l.k;
@@ -751,17 +752,28 @@ impl Viewer {
         }
     }
 
-    /// "DÉBUT DU MATCH" when the first round goes live.
+    /// "DÉBUT DU MATCH" when the first round goes live, and again when a seek lands in round 1
+    /// (CS2 replays the alert after a demo skip: he_molly 1960, he5 2196, mo2 2420).
     fn round_banner(&self, l: &L, cx: f32) {
         let d = &self.d;
         let Some(first) = d.rounds.first() else { return };
-        let age = (self.t - first.live as f32) / d.hz;
-        if !(0.0..4.).contains(&age) {
+        if d.round_at(self.t) != 0 {
             return;
         }
+        let age = (self.t - self.banner_from.max(first.live as f32)) / d.hz;
+        if !(0.0..super::BANNER_SECS).contains(&age) {
+            return;
+        }
+        let fade = ((super::BANNER_SECS - age) / 0.5).clamp(0., 1.);
         let label = lang().and_then(|g| g.tr("SFUI_Notice_Alert_Match_Start")).unwrap_or("MATCH START").to_uppercase();
-        l.fill(cx - 124., 625., cx + 124., 657., Color::from_rgba_unmultiplied(120, 110, 100, 150));
-        l.text(Face::Bold, 8., &label, cx, 641., Align2::CENTER_CENTER, Color::from_gray(230));
+        // A light darkening (the world shows through at 0.83, measured on he5, he_molly, mo2)
+        // between 2 px blue-grey end rules.
+        let (x0, x1) = (cx - 123., cx + 125.);
+        l.fill(x0, 625., x1, 656., Color::from_black_alpha((44. * fade) as u8));
+        for x in [x0, x1 - 2.] {
+            l.fill(x, 625., x + 2., 656., alpha(Color::from_rgb(120, 146, 178), 0.8 * fade));
+        }
+        l.text(Face::Bold, 8., &label, cx + 1., 640.5, Align2::CENTER_CENTER, alpha(Color::from_gray(232), fade));
     }
 
     /// Top right: kill notices with clan tags, weapon and modifier icons.

@@ -274,9 +274,12 @@ impl Viewer {
         let lo = self.d.hurts.partition_point(|h| (h.0 as f32) < self.t - 0.4 * hz);
         for h in self.d.hurts[lo..].iter().take_while(|h| h.0 as f32 <= self.t).filter(|h| h.1 == id && h.2 != id) {
             let Some(attacker) = self.d.tracks.iter().find(|t| t.id == h.2).and_then(|t| t.at(h.0 as f32)) else { continue };
+            // Measured from the victim's pawn, not the death cam behind it: a fatal hit from the
+            // side glows mid-edge (area5/death 13690), clear of the radar.
+            let from = self.d.tracks[self.player].at(h.0 as f32 - 1.).map_or(view.pos(), |v| v.pos());
             let age = (self.t - h.0 as f32) / hz;
             let strength = (1. - age / 0.4).clamp(0., 1.).powf(1.5) * (h.3 as f32 / 25.).clamp(0.5, 1.);
-            let to = attacker.pos() - view.pos();
+            let to = attacker.pos() - from;
             let rel = to.y.atan2(to.x) - view.yaw.to_radians();
             // Screen direction: ahead is up, to the left is left.
             let dir = vec2(-rel.sin(), -rel.cos());

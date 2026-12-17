@@ -46,9 +46,10 @@ for name, ticks in want:
                         os.path.join(out, f'cs2_{name}_{t}.png')], check=True)
     if 'cam' in s:
         x, y, z, p, yw = s['cam']
-        cams += [f'{name}_{t}={t}:{x},{y},{z},{p},{yw}' for t in ticks]
+        # The spectated player (HUD) and the tick the recording started from (seek-dependent HUD).
+        cams += [f'{name}_{t}={t}:{x},{y},{z},{p},{yw}:{s.get("player", "")}:{s["start"]}' for t in ticks]
     else:
-        viewer({'DUST_SHOT_TICKS': ','.join(map(str, ticks))}, ['--player', s['player']])
+        viewer({'DUST_SHOT_TICKS': ','.join(map(str, ticks)), 'DUST_SHOT_FROM': str(s['start'])}, ['--player', s['player']])
         for t in ticks:
             src = os.path.join(out, f'shot_{t}.png')
             if os.path.exists(src): os.replace(src, os.path.join(out, f'shot_{name}_{t}.png'))
