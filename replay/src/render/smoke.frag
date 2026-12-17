@@ -18,7 +18,7 @@ out vec4 finalColor;
 // GRADE
 // Linear radiance fitted to the street, mid doors and B tunnel clips.
 // The sand tint dissipates while the sky contribution stays neutral.
-const vec3 ambient_color=vec3(.66,.59,.57);
+const vec3 ambient_color=vec3(.66,.58,.55);
 const vec3 sun_color=vec3(.44,.36,.33);
 const vec3 early_tint=vec3(1.21,1.,.68);
 
@@ -67,8 +67,10 @@ void main(){
         float cover=min(rangeAt(q),rangeAt(q+sun*62.));
         float contact=rangeAt(ground+vec3(0,0,40.))-15.;
         cover=min(cover,contact);
-        shadow=(1.-smoothstep(spread-5.,spread+30.,cover))*fade*min(spread/65.,1.)*.51;
-        shadow*=gaps(center+q,0.);
+        // The floor is still shaded by the surrounding low bank after
+        // a shock wave opens a sightline through the cloud.
+        float coverage=(1.-smoothstep(spread-5.,spread+30.,cover))*fade*min(spread/65.,1.);
+        shadow=coverage*mix(.37,.62,disturbance);
     }
     if(stop<=start && shadow==0.) discard;
     vec3 acc=vec3(0);
@@ -78,7 +80,7 @@ void main(){
     float t=start+stepLen*jitter;
     vec3 phase=vec3(params.w,params.w*.71,-age*motion.x*.012);
     float growth=min(1.,max(spread/180.,age*.5));
-    float tint=(1.-team)*(1.-smoothstep(7.,15.,age));
+    float tint=(1.-team)*(1.-smoothstep(7.,16.,age));
     for(int i=0;i<122 && t<stop && T>.02;i++){
         vec3 p=ro+rd*t;
         vec2 f=fieldAt(p);
@@ -99,8 +101,8 @@ void main(){
         float n=(scales.z*coarse+scales.w*fine)*motion.w;
         // The coarse lobes carry the silhouette. Fine noise mostly affects
         // extinction, so it cannot produce detached spikes around the rim.
-        float skirt=1.-smoothstep(-10.,75.,p.z);
-        float offset=growth*(skirt*21.-8.)+n*10.+coarse*7.;
+        float skirt=1.-smoothstep(-28.,15.,p.z);
+        float offset=growth*(skirt*30.-4.)+n*8.+coarse*6.;
         float shape=edge+clamp(offset,-23.,26.);
         float z=p.z+48.;
         float d=smoothstep(-14.,19.,shape)*smoothstep(-2.,20.,spread-z);
@@ -123,31 +125,33 @@ void main(){
             float sunlit=smoothstep(-52.,18.,v-spread+18.*n);
             // The flattened cloud's side facing away from the sun is in its
             // own shadow.
-            vec3 normal=normalize(vec3(p.xy,(z-30.)*.8));
-            sunlit*=smoothstep(.16,.76,dot(normal,sun));
+            vec3 normal=normalize(vec3(p.xy,(z-46.)*.75));
+            float facing=dot(normal,sun);
+            sunlit*=smoothstep(.35,.91,facing);
             vec3 coord=(static_light*vec4(p+center,1.)).xyz*.5+.5;
-            sunlit*=.29+.71*smoothstep(18.,101.,z);
+            sunlit*=.40+.60*smoothstep(18.,101.,z);
             sunlit*=textureLod(statics,vec3(coord.xy,coord.z-.0006),0.);
             // Ambient: sky visibility, darker undersides and interior.
             // Even with no view of the sky the tunnel receives some warm
             // bounced light. Preserve it near the floor and beside walls.
-            vec3 sky=.91*f.y+.09*vec3(1.05,.94,.79);
-            float amb=(.56+.44*highZ+.055*n)*(lighting.x/.6);
-            float facing=dot(normal,sun);
-            amb*=.82+.18*smoothstep(-.25,.48,facing);
+            vec3 sky=.90*f.y+.10*vec3(1.05,.94,.79);
+            // Low billows pick up diffuse light from sunlit ground.
+            float bounce=.44*f.y*(1.-highZ)*smoothstep(-.55,.55,facing);
+            float amb=(.66+.34*highZ+.045*n+bounce)*(lighting.x/.6);
+            amb*=.82+.18*smoothstep(.04,.71,facing);
             amb*=1.-lighting.z*.48*smoothstep(38.,138.,edge);
             vec3 lin=ambient_color*sky*amb*mix(vec3(1.08,1.,.94),vec3(.94,1.,1.14),highZ)
-                    +sun_color*(lighting.y/.35)*sunlit*(.84+.16*n);
+                    +sun_color*(lighting.y/.35)*sunlit*(.94+.16*n);
             // A short directional derivative shades each lobe, including
             // the small folds within the larger silhouette.
             vec4 up=textureLod(billows,lowUV+sun*(.02*scales.x),0.);
             float slope=(low.g-up.g)*11.+(low.b-up.b)*6.+fine*.61;
-            lin*=clamp(1.+slope*(.18+.23*highZ),.60,1.50);
+            lin*=clamp(1.+slope*(.14+.24*highZ),.60,1.50);
             vec3 color=grade(lin*mix(vec3(1.),early_tint,tint));
-            color*=1.-disturbance*vec3(.46,.45,.43);
+            color*=1.-disturbance*vec3(.38,.40,.41);
             if(flash.w>0.){
                 vec3 delta=p+center-flash.xyz;
-                color=mix(color,vec3(1.4,1.18,.92),flash.w*exp(-dot(delta,delta)*.000107));
+                color=mix(color,vec3(1.65,1.35,1.),flash.w*exp(-dot(delta,delta)*.000155));
             }
             acc+=T*(1.-k)*color;
             T*=k;

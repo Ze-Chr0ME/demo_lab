@@ -75,7 +75,7 @@ fn flood(pos: Vec3, map: &Surfaces) -> Vec<u8> {
         // detours around walls and corners, not steps over sloped ground,
         // without imposing a Manhattan diamond in open space.
         let z = if d.z > 32. {
-            (d.z - 32.) * 1.83
+            (d.z - 32.) * 1.73
         } else {
             (-d.z).max(0.) * 1.45
         };
@@ -277,10 +277,11 @@ pub struct Volume {
 
 fn spread(age: f32) -> f32 {
     // Measured on CS2 frames at 64 Hz: nothing until +38 ticks, a radius of
-    // ~50 units at +44, ~170 at +64, ~185 after 1.3 s, ~205 after 3.5 s.
+    // ~50 units at +44, ~170 at +64. A ragged skirt extends beyond
+    // the dense core once the cloud settles.
     let t = (age - 0.6).max(0.);
-    let x = (t / 0.55).min(1.);
-    160. * (1. - (1. - x).powi(2)) + 28. * (1. - (-t * 0.6).exp())
+    let x = (t / 0.49).min(1.);
+    167. * (1. - (1. - x).powi(2)) + 21. * (1. - (-t * 0.6).exp())
 }
 
 // In the street clip the rim recedes before the dense core separates
@@ -377,7 +378,7 @@ pub fn frame(d: &Demo, clouds: &[Cloud], t: f32) -> Vec<Volume> {
 pub fn opening(age: f32) -> f32 {
     // The local void opens after the flash. The rest of the cloud stays
     // low and dark well after this central channel has closed.
-    122. * ramp(0.045, 0.22, age) * (1. - ramp(0.46, 1.98, age))
+    122. * ramp(0.12, 0.265, age) * (1. - ramp(0.46, 1.98, age))
 }
 
 fn ramp(start: f32, end: f32, t: f32) -> f32 {
@@ -528,6 +529,8 @@ mod tests {
     fn flash_precedes_displacement_and_the_crown_recovers_last() {
         assert_eq!(blast_response(0.), [0., 0.]);
         assert_eq!(blast_response(0.14)[0], 1.);
+        assert!(opening(9. / 64.) < 10.);
+        assert!(opening(18. / 64.) > 120.);
         assert_eq!(blast_response(0.3), [0., 1.]);
         assert_eq!(opening(2.), 0.);
         assert!(blast_response(2.)[1] > 0.);
@@ -537,7 +540,8 @@ mod tests {
     #[test]
     fn initial_pop_and_slow_spread() {
         assert_eq!(spread(0.6), 0.);
-        assert!(spread(1.1) > 150.);
+        assert!((45.0..60.0).contains(&spread(44. / 64.)));
+        assert!((160.0..175.0).contains(&spread(1.)));
         assert!(spread(4.) > spread(1.1));
         assert!(spread(19.) < 200.);
     }
