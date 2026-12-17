@@ -66,7 +66,7 @@ impl Scorch {
         let age = (t - self.at as f32) / hz;
         if let Some((end, inc)) = self.burn {
             let left = (end as f32 - t) / hz;
-            let soot = 0.78 - 0.43 * fire_fade(left, inc);
+            let soot = 0.78 - 0.66 * fire_fade(left, inc);
             soot * (age / 1.5).clamp(0., 1.) * (1. + left / 20.).clamp(0., 1.)
         } else {
             0.18 * (age / 0.15).clamp(0., 1.) * ((30. - age) / 5.).clamp(0., 1.)

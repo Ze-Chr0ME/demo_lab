@@ -58,7 +58,7 @@ mod smoke_sprites {
     pub(super) fn he(o: &mut Out, p: Vec3, radius: f32, age: f32, life: f32, seed: f32, spread: f32) {
         if HE {
             let fade = ((life - age) / (life - 0.48)).clamp(0., 1.);
-            o.add(8, p, radius, age / life, seed, (0.18 + 0.44 * spread * spread) * fade);
+            o.add(8, p, radius, age / life, seed, (0.18 + 0.44 * spread * spread) * fade * (0.4 + 0.6 * (age / 0.3).min(1.)));
         }
     }
 
@@ -84,10 +84,14 @@ fn he(o: &mut Out, lights: &mut Vec<Light>, pos: Vec3, a: f32, scale: f32) {
             color: Vec3::new(1., 0.42, 0.13) * 1.35 * k,
         });
         o.add(17, c + Vec3::Z * 12., scale * (235. + 250. * a), a, 0., (k * 2.8).min(1.));
+        // Upright bloom around the blast. It peaks as the fireball expands and
+        // lights the air above it, where the ground-tilted halo cannot reach.
+        let bloom = (0.3 + 0.7 * (a / 0.1).min(1.)) * (1. - ((a - 0.12) / 0.1).clamp(0., 1.));
+        o.add(1, c + Vec3::Z * 45. * scale, scale * 210., a, 0.6, 0.32 * bloom);
     }
     // A smaller halo shines through the near side as the fireball expands.
     if a < 0.53 {
-        let k = (0.59 + 1.8 * a).min(0.86) * ((0.53 - a) / 0.32).min(1.);
+        let k = (0.59 + 1.8 * a).min(0.8) * ((0.53 - a) / 0.32).min(1.);
         o.add(17, c + Vec3::Z * 30., scale * (76. + 220. * a), a, 1., k);
     }
     // The smoke lobes are already visible against the first flash. Keep the
@@ -105,9 +109,9 @@ fn he(o: &mut Out, lights: &mut Vec<Light>, pos: Vec3, a: f32, scale: f32) {
         let (sn, cs) = (f * 2.39996 + 0.7).sin_cos();
         let height = hash(f + 5.);
         let reach = 18. + 35. * hash(f + 2.);
-        let off = Vec3::new(sn * reach, cs * reach, height * 67. - 3.);
-        let p = c + scale * (off * (0.35 + 0.65 * spread) + Vec3::Z * a * height * 43.);
-        let radius = scale * (53. + 35. * hash(f + 9.)) * (0.37 + 0.63 * spread);
+        let off = Vec3::new(sn * reach, cs * reach, height * 85. + 4.);
+        let p = c + scale * (off * (0.42 + 0.58 * spread) + Vec3::Z * a * height * 43.);
+        let radius = scale * (53. + 35. * hash(f + 9.)) * (0.42 + 0.58 * spread);
         smoke_sprites::he(o, p, radius, a, life, f, spread);
         if a < 0.66 {
             let t = a / 0.66;
@@ -201,7 +205,7 @@ fn fire(o: &mut Out, lights: &mut Vec<Light>, e: &Effect, t: f32, hz: f32, spots
         let rise = 1. - (-age * 5.).exp();
         let center = pos + Vec3::Z * (7. + 76. * rise);
         if inc {
-            o.add(16, center, 42. + 78. * rise, age, 0., 0.76 * k);
+            o.add(16, center, 42. + 78. * rise, age, 0., 0.76 * k * (1. - age / 0.3).max(0.));
         }
         // Rising gas has a denser body than the outer sprays. The Molotov
         // cools to soot while the incendiary leaves a bright, pale plume.

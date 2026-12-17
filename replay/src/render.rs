@@ -442,10 +442,10 @@ void main(){
             vec3 f=kind==9.?texture(incendiary,flame_uv).rgb:texture(molotov,flame_uv).rgb;
             // Compress HDR radiance before the additive pass. Keep the
             // cooler, sparse edges orange even where several sprites overlap.
-            float t=kind==9.?f.r/(3.4+f.r):f.r;
+            float t=kind==9.?f.r/(2.2+f.r):f.r;
             float core=kind==9.?smoothstep(0.38,0.72,t):smoothstep(0.24,0.77,t);
-            vec3 heat=kind==9.?vec3(1.,0.72,0.46):vec3(1.,0.38,0.10);
-            vec3 c=mix(heat,kind==9.?vec3(1.,0.95,0.88):vec3(1.,0.81,0.53),core);
+            vec3 heat=kind==9.?vec3(1.,0.80,0.58):vec3(1.,0.38,0.10);
+            vec3 c=mix(heat,kind==9.?vec3(1.,0.98,0.94):vec3(1.,0.81,0.53),core);
             // A few peripheral tongues carry the secondary color ramp.
             if(mod(seed,9.)==8.){
                 vec3 edge=kind==9.?vec3(0.13,0.80,0.72):vec3(0.78,0.19,0.74);
@@ -454,7 +454,7 @@ void main(){
             float d=t*a*(0.66+0.44*core);
             // Let hot tongues partially occlude those behind them, keeping
             // the flame sheet legible even when seen through several rows.
-            finalColor=kind==9.?vec4(c*d*2.34,min(0.86,d*1.04)):vec4(c*d*1.18,d*0.35);
+            finalColor=kind==9.?vec4(c*d*2.6,min(0.6,d*0.55)):vec4(c*d*1.18,d*0.35);
             return;
         }
         // Flame: soft tongue licked upward by scrolling noise; hot core, orange body, dim tips.
@@ -484,14 +484,14 @@ void main(){
         float d=exp(-dot(uv,uv)*(seed==0.?5.:3.))*a*(1.-smoothstep(0.72,1.,length(uv)));
         vec3 c=mix(vec3(1.,0.63,0.31),vec3(1.,0.96,0.84),sqrt(d));
         if(seed>0.){
-            c=mix(vec3(1.,0.93,0.84),vec3(1.,0.32,0.03),smoothstep(0.16,0.36,age));
+            c=mix(vec3(1.,0.92,0.78),vec3(1.,0.42,0.06),smoothstep(0.13,0.26,age));
         }
         finalColor=vec4(c*d,d*0.98);
     }else if(kind==13.){
         vec4 f=textured?texture(blast_smoke,flame_uv):vec4(vec3(0.62),1.-smoothstep(0.3,0.8,length(uv)));
         float d=f.a*a*(1.-smoothstep(0.34,0.89,length(uv)));
         float rim=smoothstep(0.54,0.78,f.r);
-        vec3 c=seed<8.?mix(vec3(0.80,0.98,0.90),vec3(1.,0.98,0.86),rim)
+        vec3 c=seed<8.?mix(mix(vec3(0.80,0.98,0.90),vec3(1.,0.95,0.80),smoothstep(0.12,0.32,age)),vec3(1.,0.98,0.86),rim)
                      :mix(vec3(0.048,0.018,0.011),vec3(0.98,0.28,0.025),rim*(1.-smoothstep(0.10,0.48,age)));
         finalColor=vec4(c*d,d*(seed<8.?0.91:1.));
     }else if(kind==8.){
@@ -512,7 +512,7 @@ void main(){
         float cool=age+0.12*(1.-core);
         float d=min(t*a*2.5,1.)*(1.-smoothstep(0.76,1.08,cool));
         vec3 c=mix(vec3(1.,0.59,0.20),vec3(1.,0.91,0.73),core);
-        c=mix(c,vec3(0.73,0.14,0.04)+core*vec3(0.27,0.32,0.06),smoothstep(0.28,0.60,cool));
+        c=mix(c,vec3(0.84,0.27,0.07)+core*vec3(0.16,0.30,0.08),smoothstep(0.28,0.60,cool));
         c*=1.-0.85*smoothstep(0.63,0.97,cool);
         finalColor=vec4(c*d,d*0.97);
     }else if(kind==11. || kind==12.){
@@ -520,6 +520,7 @@ void main(){
         float d=clamp(f.r*a*1.6,0.,1.);
         vec3 c=kind==11.?mix(vec3(0.34,0.96,0.88),vec3(1.,0.98,0.81),smoothstep(0.12,0.62,f.r))
                         :mix(vec3(0.92,0.15,0.02),vec3(1.,0.9,0.25),smoothstep(0.15,0.8,f.r));
+        if(kind==11.) c=mix(c,vec3(1.,0.93,0.74),smoothstep(0.30,0.48,age));
         finalColor=vec4(c*d,d*(kind==11.?0.90:0.84));
     }else if(kind==14.){
         float n=noise(uv*5.+seed)*0.65+noise(uv*19.-seed)*0.35;
