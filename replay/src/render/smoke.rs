@@ -13,7 +13,7 @@ void main(){
     gl_Position=vp*vec4(world,1);
 }"#;
 
-const BLIT_VERT: &str = r#"#version 330 core
+const BLIT_VERT: &str = r#"#version 400 core
 out vec2 uv;
 void main(){
     uv=vec2((gl_VertexID<<1)&2,gl_VertexID&2);
@@ -22,24 +22,27 @@ void main(){
 // Joint bilateral upsampling: weight each reduced-resolution texel by how
 // close the depth it was traced against is to this pixel's depth, so smoke
 // does not bleed over nearer players and walls.
-const BLIT_FRAG: &str = r#"#version 330 core
+const BLIT_FRAG: &str = r#"#version 400 core
 in vec2 uv;
 uniform sampler2D smoke,scene;
 out vec4 color;
 float dist(float d){ return 1./(1.-d*(1.-1.5/11000.)); }
 void main(){
     vec2 size=vec2(textureSize(smoke,0));
+    vec2 f=uv*size-.5, base=floor(f), w=f-base;
+    // Sample exactly the four alpha values used below. Empty neighbourhoods
+    // need neither bilateral filtering nor a round trip through scene depth.
+    if(all(equal(textureGather(smoke,(base+1.)/size,3),vec4(0.)))) discard;
     float opaque=texelFetch(scene,ivec2(uv*vec2(textureSize(scene,0))),0).x;
     float z=dist(opaque);
-    vec2 f=uv*size-.5, base=floor(f), w=f-base;
     vec4 sum=vec4(0);
     float total=0., best=1e9;
     vec4 nearest=vec4(0);
     for(int i=0;i<4;i++){
         vec2 o=vec2(i&1,i>>1);
         vec2 t=(base+o+.5)/size;
-        float dz=abs(dist(texture(scene,t).x)-z)/z;
-        vec4 c=texture(smoke,t);
+        float dz=abs(dist(textureLod(scene,t,0.).x)-z)/z;
+        vec4 c=textureLod(smoke,t,0.);
         float b=mix(1.-w.x,w.x,o.x)*mix(1.-w.y,w.y,o.y);
         float k=b/(1e-3+dz*dz*400.);
         sum+=c*k; total+=k;
