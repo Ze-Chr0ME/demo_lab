@@ -543,6 +543,23 @@ fn planes(m: Mat4) -> [Vec4; 6] {
     ]
     .map(|p| p / p.truncate().length())
 }
+/// Uniforms of the shared GRADE block, for the program in use.
+unsafe fn set_grade(g: &gl::Context, program: gl::Program, l: &crate::world::Lighting, has_sky: bool) {
+    unsafe {
+        let at = |name| g.get_uniform_location(program, name);
+        g.uniform_2_f32(at("tone").as_ref(), l.exposure, l.white);
+        g.uniform_4_f32_slice(at("curve").as_ref(), &l.curve[..4]);
+        g.uniform_3_f32(at("toe").as_ref(), l.curve[4], l.curve[5], l.white);
+        g.uniform_4_f32_slice(at("fog").as_ref(), &l.fog);
+        g.uniform_3_f32_slice(at("sun").as_ref(), &SUN.to_array());
+        g.uniform_3_f32_slice(at("sunlight").as_ref(), &l.sunlight.to_array());
+        g.uniform_1_i32(at("sky").as_ref(), 5);
+        g.uniform_1_i32(at("has_sky").as_ref(), has_sky as i32);
+        g.uniform_1_f32(at("sky_gain").as_ref(), l.sky_gain);
+        g.uniform_1_i32(at("correction").as_ref(), 6);
+        g.uniform_1_f32(at("lut_size").as_ref(), l.correction.as_ref().map_or(0., |c| c.0 as f32));
+    }
+}
 impl Renderer {
     pub fn upload(g: &gl::Context, world: World) -> Result<Arc<Self>> {
         // All GL handles belong to the window's current context and live until
@@ -556,18 +573,7 @@ impl Renderer {
             let lit_program = |vert, frag: &str| -> Result<_> {
                 let program = link(g, vert, &frag.replace("// GRADE", GRADE))?;
                 g.use_program(Some(program));
-                let l = &world.lighting;
-                g.uniform_2_f32(g.get_uniform_location(program,"tone").as_ref(),l.exposure,l.white);
-                g.uniform_4_f32_slice(g.get_uniform_location(program,"curve").as_ref(),&l.curve[..4]);
-                g.uniform_3_f32(g.get_uniform_location(program,"toe").as_ref(),l.curve[4],l.curve[5],l.white);
-                g.uniform_4_f32_slice(g.get_uniform_location(program,"fog").as_ref(),&l.fog);
-                g.uniform_3_f32_slice(g.get_uniform_location(program,"sun").as_ref(),&SUN.to_array());
-                g.uniform_3_f32_slice(g.get_uniform_location(program,"sunlight").as_ref(),&l.sunlight.to_array());
-                g.uniform_1_i32(g.get_uniform_location(program,"sky").as_ref(), 5);
-                g.uniform_1_i32(g.get_uniform_location(program,"has_sky").as_ref(), world.sky.is_some() as i32);
-                g.uniform_1_f32(g.get_uniform_location(program,"sky_gain").as_ref(), l.sky_gain);
-                g.uniform_1_i32(g.get_uniform_location(program,"correction").as_ref(), 6);
-                g.uniform_1_f32(g.get_uniform_location(program,"lut_size").as_ref(), l.correction.as_ref().map_or(0., |c| c.0 as f32));
+                set_grade(g, program, &world.lighting, world.sky.is_some());
                 Ok(program)
             };
             let program = lit_program(VERT, FRAG)?;
@@ -766,11 +772,7 @@ impl Renderer {
                     program,
                 }
             };
-            let smoke = smoke::Pass::new(
-                g,
-                world.smoke,
-                [world.lighting.exposure, world.lighting.white],
-            )?;
+            let smoke = smoke::Pass::new(g, world.smoke, &world.lighting, world.sky.is_some())?;
             let sprites = {
                 let program = link(g, SPRITE_VERT, SPRITE_FRAG)?;
                 let vao = g.create_vertex_array().map_err(anyhow::Error::msg)?;
@@ -1129,7 +1131,7 @@ impl Renderer {
                 for pass in [false, true] {
                     if pass {
                         self.draw_sprites(g, v);
-                        self.smoke.draw(g, v, viewport, self.static_light, fbo);
+                        self.smoke.draw(g, v, viewport, self.static_light, self.correction, fbo);
                         self.glow.draw(g, fbo, self.skin.vao, v.vp, &v.draws);
                         g.use_program(Some(self.skin.program));
                         g.bind_vertex_array(Some(self.skin.vao));

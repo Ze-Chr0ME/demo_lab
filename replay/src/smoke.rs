@@ -8,9 +8,13 @@ use glam::{IVec3, Vec3};
 use rayon::prelude::*;
 use std::sync::Arc;
 
-pub const SIZE: IVec3 = IVec3::new(33, 33, 25);
-const STEP: f32 = 16.;
-const SOURCE: IVec3 = IVec3::new(16, 16, 9);
+pub mod network;
+
+// 8 cubed Morton blocks of 4 cubed cells. 20 units gave the best
+// alignment of recorded solid faces with the Dust II render mesh.
+pub const SIZE: IVec3 = IVec3::splat(32);
+pub const STEP: f32 = 20.;
+const SOURCE: IVec3 = IVec3::splat(16);
 pub const OFFSET: Vec3 = Vec3::new(0., 0., 48.);
 
 const N: usize = (SIZE.x * SIZE.y * SIZE.z) as usize;
@@ -58,7 +62,7 @@ fn barrier(links: &mut [u8], [a, b, c]: [Vec3; 3]) {
 fn flood(pos: Vec3, map: &Surfaces) -> Vec<u8> {
     let mut links = vec![0u8; N];
     // Lift just off the floor to avoid seeding below uneven render meshes.
-    let origin = pos + Vec3::Z * 4. - SOURCE.as_vec3() * STEP;
+    let origin = pos - (SOURCE.as_vec3() - 0.5) * STEP;
     map.triangles_in(origin, origin + SIZE.as_vec3() * STEP, |tri| {
         barrier(&mut links, tri.map(|p| (p - origin) / STEP));
     });
@@ -117,8 +121,8 @@ fn sky(pos: Vec3, map: &Surfaces) -> Vec<u8> {
             Vec3::new(r * a.cos(), r * a.sin(), (1. - u).sqrt()).normalize()
         })
         .collect();
-    let origin = pos + Vec3::Z * 4. - SOURCE.as_vec3() * STEP;
-    let coarse = (SIZE - 1) / 4 + 1;
+    let origin = pos - (SOURCE.as_vec3() - 0.5) * STEP;
+    let coarse = SIZE / 4 + 1;
     let at = |c: IVec3| ((c.z * coarse.y + c.y) * coarse.x + c.x) as usize;
     let mut seen = vec![0f32; (coarse.x * coarse.y * coarse.z) as usize];
     for z in 0..coarse.z {
@@ -163,8 +167,8 @@ fn sky(pos: Vec3, map: &Surfaces) -> Vec<u8> {
 }
 
 /// Interleaved RG8 voxels: arrival range, sky visibility.
-fn field(pos: Vec3, map: &Surfaces) -> Arc<[u8]> {
-    let range = flood(pos, map);
+fn field(pos: Vec3, map: &Surfaces, grid: Option<network::Grid>) -> Arc<[u8]> {
+    let range = grid.map_or_else(|| flood(pos, map), |g| g.ranges());
     let sky = sky(pos, map);
     range.iter().zip(&sky).flat_map(|(&r, &s)| [r, s]).collect()
 }
@@ -177,6 +181,7 @@ struct Shot {
 
 pub struct Cloud {
     effect: usize,
+    fade_tick: Option<i32>,
     field: Arc<[u8]>,
     shots: Vec<Shot>,
     ct: bool,
@@ -252,11 +257,18 @@ pub fn prepare(d: &Demo, map: &Surfaces) -> Vec<Cloud> {
         .par_iter()
         .enumerate()
         .filter(|(_, e)| e.smoke)
-        .map(|(effect, e)| Cloud {
-            effect,
-            field: field(e.pos.into(), map),
-            shots: shots(d, e, map),
-            ct: thrower_ct(d, e),
+        .map(|(effect, e)| {
+            let record = d.smoke_data.iter().find(|r| r.effect == effect);
+            let grid = record.and_then(|r| r.grid());
+            Cloud {
+                effect,
+                fade_tick: record.and_then(|r| r.fade_tick),
+                field: field(e.pos.into(), map, grid),
+                shots: shots(d, e, map),
+                ct: record
+                    .filter(|r| r.color[2] != r.color[0])
+                    .map_or_else(|| thrower_ct(d, e), |r| r.color[2] > r.color[0]),
+            }
         })
         .collect()
 }
@@ -298,7 +310,11 @@ pub fn frame(d: &Demo, clouds: &[Cloud], t: f32) -> Vec<Volume> {
         .filter_map(|cloud| {
             let e = &d.effects[cloud.effect];
             let age = (t - e.start as f32) / d.hz;
-            let left = (e.end as f32 - t) / d.hz;
+            let mut left = (e.end as f32 - t) / d.hz;
+            if let Some(at) = cloud.fade_tick {
+                // The recorded fade flag precedes expiry by ~3 seconds.
+                left = left.min(3. + (at as f32 - t) / d.hz);
+            }
             let (spread, fade) = envelope(age, left);
             if spread <= 0. || fade <= 0. {
                 return None;
@@ -483,7 +499,7 @@ mod tests {
         let wall = |y: f32| {
             let vertices =
                 [[-500., -500.], [y, -500.], [y, 500.], [-500., 500.]].map(|[y, z]| Vertex {
-                    xyz: [8., y, z],
+                    xyz: [18., y, z],
                     ..bytemuck::Zeroable::zeroed()
                 });
             Surfaces::build(&vertices, &[0, 1, 2, 2, 3, 0], vec![0; 4], vec!["Concrete"])
@@ -493,7 +509,7 @@ mod tests {
         assert_eq!(full[index(SOURCE)], 0);
         assert_eq!(full[p], 255);
         let around = flood(Vec3::ZERO, &wall(40.));
-        assert!(around[p] > 48 && around[p] < 255);
+        assert!(around[p] > 60 && around[p] < 255);
     }
     #[test]
     fn sky_visibility_distinguishes_a_roof_from_open_air() {
@@ -508,7 +524,7 @@ mod tests {
             ..bytemuck::Zeroable::zeroed()
         });
         let roof = Surfaces::build(&vertices, &[0, 1, 2, 2, 3, 0], vec![0; 4], vec!["Concrete"]);
-        let rg = field(Vec3::ZERO, &roof);
+        let rg = field(Vec3::ZERO, &roof, None);
         assert_eq!(rg.len(), 2 * N);
         assert_eq!(&rg[2 * index(SOURCE)..][..2], &[0, 0]);
         assert_eq!(rg[2 * index(SOURCE + IVec3::Z * 8) + 1], 255);

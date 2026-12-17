@@ -1035,6 +1035,7 @@ mod tests {
                 items: vec!["".into()],
                 kills: vec![],
                 effects: vec![],
+                smoke_data: vec![],
                 shots: vec![],
                 stabs: vec![],
                 impacts: vec![],

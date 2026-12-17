@@ -1,5 +1,5 @@
-use super::{HasContext, Mat4, Result, SUN, View, gl, link};
-use crate::smoke::{Material, SIZE};
+use super::{HasContext, Mat4, Result, View, gl, link};
+use crate::smoke::{Material, OFFSET, SIZE, STEP};
 use std::sync::Mutex;
 
 const SMOKE_VERT: &str = r#"#version 330 core
@@ -75,7 +75,12 @@ pub(super) struct Pass {
 }
 
 impl Pass {
-    pub(super) unsafe fn new(g: &gl::Context, mat: Material, tone: [f32; 2]) -> Result<Self> {
+    pub(super) unsafe fn new(
+        g: &gl::Context,
+        mat: Material,
+        lighting: &crate::world::Lighting,
+        has_sky: bool,
+    ) -> Result<Self> {
         unsafe {
             let program = link(
                 g,
@@ -83,7 +88,13 @@ impl Pass {
                 &include_str!("smoke.frag").replace("// GRADE", super::GRADE),
             )?;
             g.use_program(Some(program));
-            g.uniform_2_f32_slice(g.get_uniform_location(program, "tone").as_ref(), &tone);
+            let grid = OFFSET.extend(1. / (SIZE.x as f32 * STEP));
+            g.uniform_4_f32_slice(
+                g.get_uniform_location(program, "grid").as_ref(),
+                &grid.to_array(),
+            );
+            // Same tone curve and colour correction as the map.
+            super::set_grade(g, program, lighting, has_sky);
             for (name, value) in [
                 ("lighting", mat.lighting),
                 ("scales", mat.scales),
@@ -91,10 +102,6 @@ impl Pass {
             ] {
                 g.uniform_4_f32_slice(g.get_uniform_location(program, name).as_ref(), &value);
             }
-            g.uniform_3_f32_slice(
-                g.get_uniform_location(program, "sun").as_ref(),
-                &SUN.to_array(),
-            );
             g.uniform_1_i32(g.get_uniform_location(program, "statics").as_ref(), 3);
             let tex = |target, name, unit, filter| -> Result<_> {
                 let tex = g.create_texture().map_err(anyhow::Error::msg)?;
@@ -230,6 +237,7 @@ impl Pass {
         v: &View,
         [x, y, w, h]: [i32; 4],
         light: Mat4,
+        lut: Option<gl::Texture>,
         output: Option<gl::Framebuffer>,
     ) {
         if v.smokes.is_empty() || w <= 0 || h <= 0 {
@@ -314,8 +322,13 @@ impl Pass {
             }
             g.clear_color(0., 0., 0., 0.);
             g.clear(gl::COLOR_BUFFER_BIT);
+            if lut.is_some() {
+                g.active_texture(gl::TEXTURE6);
+                g.bind_texture(gl::TEXTURE_3D, lut);
+            }
             g.active_texture(gl::TEXTURE8);
             g.bind_texture(gl::TEXTURE_3D, Some(self.noise));
+            // Stays active: the loop below uploads each cloud's field here.
             g.active_texture(gl::TEXTURE9);
             g.bind_texture(gl::TEXTURE_3D, Some(self.field));
             g.use_program(Some(self.program));

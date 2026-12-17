@@ -1,6 +1,7 @@
 #version 330 core
 in vec3 world;
 uniform vec3 eye,center,sun;
+uniform vec4 grid; // detonation offset, inverse grid width
 uniform mat4 vp,static_light;
 uniform sampler2DShadow statics;
 uniform sampler2D scene;
@@ -23,7 +24,7 @@ const vec3 sun_color=vec3(.44,.36,.33);
 const vec3 early_tint=vec3(1.21,1.,.68);
 
 vec2 fieldAt(vec3 p) {
-    vec3 uv=(p-vec3(0,0,4))/(vec3(textureSize(arrival,0))*16.)+0.5;
+    vec3 uv=(p+grid.xyz)*grid.w+0.5;
     return textureLod(arrival,uv,0.).rg*vec2(255.,1.);
 }
 float rangeAt(vec3 p) { return fieldAt(p).x; }
