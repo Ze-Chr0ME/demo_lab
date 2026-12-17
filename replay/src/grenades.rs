@@ -47,6 +47,30 @@ impl Out<'_> {
 // Apply only to the particles and their light. Audio and HUD use demo time.
 const BURST_DELAY: f32 = 5. / 64.;
 
+/// Sprite fallback for the two plumes. A volume pass can take over either
+/// independently without also disabling the fireball or the ignition spray.
+mod smoke_sprites {
+    use super::{Out, Vec3};
+
+    pub(super) const HE: bool = true;
+    const MOLOTOV: bool = true;
+
+    pub(super) fn he(o: &mut Out, p: Vec3, radius: f32, age: f32, life: f32, seed: f32, spread: f32) {
+        if HE {
+            let fade = ((life - age) / (life - 0.48)).clamp(0., 1.);
+            o.add(8, p, radius, age / life, seed, (0.18 + 0.44 * spread * spread) * fade);
+        }
+    }
+
+    pub(super) fn vapor(o: &mut Out, p: Vec3, size: f32, age: f32, seed: f32, incendiary: bool) {
+        // The pale CT ignition plume uses the same sheet with a different tint.
+        if incendiary || MOLOTOV {
+            let tint = if incendiary { seed } else { seed + 8. };
+            o.add(13, p, size, age, tint, (1. - age / 0.9).sqrt() * 0.84);
+        }
+    }
+}
+
 /// HE explosion.
 fn he(o: &mut Out, lights: &mut Vec<Light>, pos: Vec3, a: f32, scale: f32) {
     let c = pos + Vec3::Z * 12. * scale;
@@ -68,6 +92,9 @@ fn he(o: &mut Out, lights: &mut Vec<Light>, pos: Vec3, a: f32, scale: f32) {
     }
     // The smoke lobes are already visible against the first flash. Keep the
     // low ones near the ground while the upper ones climb and cool first.
+    if !smoke_sprites::HE && a >= 0.66 {
+        return;
+    }
     let spread = 1. - (-a * 6.).exp();
     for i in 0..14 {
         let f = i as f32;
@@ -81,8 +108,7 @@ fn he(o: &mut Out, lights: &mut Vec<Light>, pos: Vec3, a: f32, scale: f32) {
         let off = Vec3::new(sn * reach, cs * reach, height * 67. - 3.);
         let p = c + scale * (off * (0.35 + 0.65 * spread) + Vec3::Z * a * height * 43.);
         let radius = scale * (53. + 35. * hash(f + 9.)) * (0.37 + 0.63 * spread);
-        let fade = ((life - a) / (life - 0.48)).clamp(0., 1.);
-        o.add(8, p, radius, a / life, f, (0.18 + 0.44 * spread * spread) * fade);
+        smoke_sprites::he(o, p, radius, a, life, f, spread);
         if a < 0.66 {
             let t = a / 0.66;
             // Pair flame and smoke at the same depth so each lobe glows
@@ -187,8 +213,7 @@ fn fire(o: &mut Out, lights: &mut Vec<Light>, e: &Effect, t: f32, hz: f32, spots
             let off = Vec3::new(s * width, c * width, height * (hash(f + 2.) - 0.5));
             let p = center + off * rise;
             let size = 14. + 52. * rise;
-            let tint = if inc { f } else { f + 8. };
-            o.add(13, p, size, age, tint, (1. - age / 0.9).sqrt() * 0.84);
+            smoke_sprites::vapor(o, p, size, age, f, inc);
             if i < 5 {
                 let strength = if inc { 0.78 * k } else { 1.65 * (1. - age / 0.68).max(0.).powi(2) };
                 o.add(if inc { 11 } else { 12 }, p, size * 1.12, 0.19 + age * 0.9, f, strength);
@@ -396,7 +421,8 @@ mod tests {
         assert!(s.iter().any(|s| s.kind == 17));
         s.clear();
         he(&mut Out { sprites: &mut s }, &mut l, Vec3::ZERO, 0.8, 1.);
-        assert!(!s.is_empty() && s.iter().all(|s| s.kind == 8));
+        assert_eq!(!s.is_empty(), smoke_sprites::HE);
+        assert!(s.iter().all(|s| s.kind == 8));
         let (mut s, mut l) = (vec![], vec![]);
         he(&mut Out { sprites: &mut s }, &mut l, Vec3::ZERO, 5., 1.);
         assert!(l.is_empty());
