@@ -378,7 +378,7 @@ impl Demo {
             use std::hash::{DefaultHasher, Hash, Hasher};
             let mut h = DefaultHasher::new();
             (path.canonicalize().ok(), meta.len(), meta.modified().ok()).hash(&mut h);
-            d.cache_dir().join(format!("v16-inferno-{:016x}.bin", h.finish()))
+            d.cache_dir().join(format!("v16-inferno2-{:016x}.bin", h.finish()))
         });
         if let Some(file) = &cache
             && let Ok(raw) = fs::read(file)
@@ -748,7 +748,9 @@ impl Demo {
             drops.push(Drop { start: *tick, end, item: "c4".into(), pos: *pos, yaw: 0., planted });
         }
         drops.extend(decoys.iter().map(|e| Drop {
-            start:e.start, end:e.end, item:"decoy".into(), pos:e.pos, yaw:0., planted:false
+            start: e.start,
+            end: e.end + (crate::grenades::DECOY_CASING_TAIL * hz).round() as i32,
+            item: "decoy".into(), pos: e.pos, yaw: 0., planted: false
         }));
         drops.sort_by_key(|d| d.start);
         // The sound plays at the attacker's origin: the nearest pawn is the attacker.

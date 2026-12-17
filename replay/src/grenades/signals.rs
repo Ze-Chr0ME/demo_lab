@@ -5,7 +5,7 @@ use glam::Vec3;
 
 // Both reference clips show the first sprite four ticks after the event at 64 Hz.
 // Keep the visual offset separate from POV blindness and audio event timing.
-const DELAY: f32 = 4. / 64.;
+pub(crate) const DELAY: f32 = 4. / 64.;
 const LIFETIME: f32 = 0.25;
 
 pub(super) fn flash(o: &mut Out, lights: &mut Vec<Light>, pos: Vec3, elapsed: f32) {
@@ -17,7 +17,7 @@ pub(super) fn flash(o: &mut Out, lights: &mut Vec<Light>, pos: Vec3, elapsed: f3
     }
     let rise = (age / 0.08).min(1.);
     let k = (1. - age / LIFETIME) * (0.3 + 0.7 * rise);
-    o.add(7, pos, 256., age, 0., 0.85 * k);
+    o.add(7, pos, 256., age, 0., 0.62 * k);
     lights.push(Light {
         pos,
         radius: 210.,
@@ -60,7 +60,8 @@ pub(super) fn decoys(o: &mut Out, d: &Demo, t: f32) {
         .filter(|e| t >= e.start as f32 && t < e.end as f32 + d.hz)
     {
         let pos = Vec3::from(e.pos);
-        for at in e.pulses(d.hz).take_while(|&n| n as f32 <= t) {
+        // Don't start another simulated burst on top of the final pop.
+        for at in e.pulses(d.hz).take_while(|&n| n as f32 <= t && ((e.end - n) as f32) > d.hz * 0.12) {
             let age = (t - at as f32) / d.hz;
             sparks(o, pos, age, (at % 997) as f32);
         }

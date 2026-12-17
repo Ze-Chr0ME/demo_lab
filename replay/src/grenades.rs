@@ -14,6 +14,9 @@ mod scorch;
 pub use scorch::Scorch;
 mod signals;
 
+// The casing is still visible for the first two frames of the final spark.
+pub(crate) const DECOY_CASING_TAIL: f32 = signals::DELAY + 2. / 64.;
+
 /// Point light. Color is linear RGB already scaled by intensity.
 pub struct Light {
     pub pos: Vec3,
