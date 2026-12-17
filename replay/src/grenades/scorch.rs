@@ -55,7 +55,7 @@ impl Scorch {
                 place(e.start, e.pos, 95., 7., burn);
             }
             for (i, &(at, pos)) in e.flames.iter().enumerate() {
-                place(at, pos, 60., 7. + i as f32, burn);
+                place(at, pos, 50., 7. + i as f32, burn);
             }
         }
         marks.sort_by_key(|m| m.at);
@@ -66,7 +66,8 @@ impl Scorch {
         let age = (t - self.at as f32) / hz;
         if let Some((end, inc)) = self.burn {
             let left = (end as f32 - t) / hz;
-            let soot = 0.78 - 0.66 * fire_fade(left, inc);
+            // The clips leave a faint stain, not a black burn.
+            let soot = 0.4 - 0.34 * fire_fade(left, inc);
             soot * (age / 1.5).clamp(0., 1.) * (1. + left / 20.).clamp(0., 1.)
         } else {
             0.18 * (age / 0.15).clamp(0., 1.) * ((30. - age) / 5.).clamp(0., 1.)
