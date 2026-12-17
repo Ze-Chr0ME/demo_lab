@@ -935,6 +935,7 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                     }
                 }
                 if !self.clean {
+                    crate::render::spectator_fade(paint, rect);
                     self.hud(ui, rect, p, &poses);
                     if ctx.input(|i| i.key_down(Key::Tab)) || std::env::var_os("DUST_SCOREBOARD").is_some() {
                         self.scoreboard(ui, rect, &poses)

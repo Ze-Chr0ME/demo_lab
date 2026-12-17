@@ -1324,6 +1324,25 @@ impl Renderer {
     }
 }
 
+/// The spectator view darkens the lower part of the scene behind the HUD.
+/// Opacity stops measured across sunlit streets and shaded tunnels at 900p.
+/// Draw in display space so it also covers effects and the viewmodel.
+pub fn spectator_fade(painter: &egui::Painter, rect: egui::Rect) {
+    let mut mesh = egui::Mesh::default();
+    for (y, alpha) in [(640., 0), (700., 19), (760., 46), (820., 77), (880., 120), (900., 141)] {
+        let y = rect.top() + rect.height() * (y / 900.);
+        let color = egui::Color32::from_black_alpha(alpha);
+        let i = mesh.vertices.len() as u32;
+        mesh.colored_vertex(egui::pos2(rect.left(), y), color);
+        mesh.colored_vertex(egui::pos2(rect.right(), y), color);
+        if i >= 2 {
+            mesh.add_triangle(i - 2, i - 1, i);
+            mesh.add_triangle(i, i - 1, i + 1);
+        }
+    }
+    painter.add(mesh);
+}
+
 /// Orthographic sun view covering a square of half-size `r` around `center`.
 fn light_matrix(center: Vec3, r: f32) -> Mat4 {
     let view = Mat4::look_to_rh(center + SUN * 6000., -SUN, Vec3::Z);
