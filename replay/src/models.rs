@@ -163,9 +163,10 @@ impl Skeleton{
 pub struct Assets {pub buffers:Buffers,pub library:Library}
 pub struct Library {
     world:Skeleton,view:Skeleton,agents:[Agent;2],custom:HashMap<u16,std::sync::Arc<Agent>>,gloves:HashMap<u16,Mesh>,movement:Vec<Locomotion>,items:HashMap<String,Item>,
-    /// CS2's shared world-model death clips; bodies hold the last frame until round end.
-    /// Each with the model-space yaw (radians) its head ends up at: the way the body falls.
-    deaths:Vec<(Clip,f32)>,
+    /// CS2's shared world-model death clips; bodies hold their settled pose until round end.
+    /// Each with the model-space yaw (radians) its head ends up at, the way the body falls,
+    /// and the phase at which it settles on the floor.
+    deaths:Vec<(Clip,f32,f32)>,
 }
 
 fn variant(key:&str)->&str{
@@ -373,8 +374,15 @@ impl Assets{
             a.kv(&path).and_then(|v|Clip::parse(&v,world.rig.names.len())).map_err(|e|eprintln!("Skipping {path}: {e:#}")).ok()
         }).map(|c|{
             let head=world.rig.find("head_0").unwrap_or(0);
-            let end=world.rig.global(&c.pose(0.999))[head].w_axis;
-            (c,end.y.atan2(end.x))
+            let pelvis=world.rig.find("pelvis").unwrap_or(0);
+            // Ragdolls settle once the body is down: the first pose with the pelvis and head
+            // near the floor (later frames of some clips kick the feet up).
+            let settle=(1..50).map(|i|i as f32/50.).find(|&f|{
+                let g=world.rig.global(&c.pose(f));
+                g[pelvis].w_axis.z<=18. && g[head].w_axis.z<=30.
+            }).unwrap_or(0.999);
+            let end=world.rig.global(&c.pose(settle))[head].w_axis;
+            (c,end.y.atan2(end.x),settle)
         }).collect::<Vec<_>>();
         eprintln!("{} death clips",deaths.len());
         Ok(Assets{buffers,library:Library{world,view,agents,custom,gloves,movement,items,deaths}})
@@ -539,11 +547,17 @@ impl Library{
         let bones:Vec<usize>=BONES.iter().filter_map(|b|self.world.rig.find(b)).collect();
         d.kills.iter().map(|k|{
             let Some(p)=d.tracks.iter().find(|q|q.id==k.victim).and_then(|q|q.at(k.tick as f32-1.)) else{return Corpse::default()};
-            let Some((clip,fall))=self.death(k) else{return Corpse::default()};
             let away=d.tracks.iter().find(|q|q.id==k.killer).and_then(|q|q.at(k.tick as f32))
                 .map(|q|(p.pos()-q.pos()).truncate()).filter(|v|v.length()>1.);
+            // Hit direction picks the clip: shot from behind or the side falls forward (face down,
+            // area5/death 13760), shot from the front falls backward.
+            let rel=away.map_or(std::f32::consts::PI,|v|wrap(v.y.atan2(v.x)-p.yaw.to_radians()));
+            let group:Vec<usize>=(0..self.deaths.len()).filter(|&i|(self.deaths[i].1.abs()<std::f32::consts::FRAC_PI_2)==(rel.abs()<std::f32::consts::FRAC_PI_2)).collect();
+            let pool=if group.is_empty(){(0..self.deaths.len()).collect()}else{group};
+            let Some(&n)=pool.get((k.victim as usize^k.tick as usize)%pool.len().max(1)) else{return Corpse::default()};
+            let (clip,fall,settle)=&self.deaths[n];
             let yaw=away.map_or(p.yaw.to_radians(),|v|v.y.atan2(v.x)-fall);
-            let end=self.world.rig.global(&clip.pose(0.999));
+            let end=self.world.rig.global(&clip.pose(*settle));
             let turn=Quat::from_rotation_z(yaw);
             // A ragdoll falls about its feet: some clips slide the pelvis up to 63 units away
             // (CS2's lies about 36 from where the player stood, area5/death 13760).
@@ -564,28 +578,30 @@ impl Library{
                 if worst==Vec3::ZERO{break}
                 shift+=worst;
             }
-            Corpse{yaw,shift}
+            Corpse{yaw,shift,clip:n}
         }).collect()
-    }
-    fn death(&self,k:&crate::demo::Kill)->Option<&(Clip,f32)>{
-        self.deaths.get((k.victim as usize ^ k.tick as usize)%self.deaths.len().max(1))
     }
     /// A corpse falling (then lying) where `k`'s victim died: root transform, bone globals, side.
     fn corpse(&self,d:&Demo,t:f32,k:&crate::demo::Kill,c:Corpse)->Option<(Mat4,Vec<Mat4>,bool)>{
         let p=d.tracks.iter().find(|q|q.id==k.victim)?.at(k.tick as f32-1.)?;
-        let (clip,_)=self.death(k)?;
-        let phase=((t-k.tick as f32)/d.hz/clip.duration.max(0.01)).clamp(0.,0.999);
+        let (clip,_,settle)=self.deaths.get(c.clip)?;
+        // CS2's ragdoll lies flat about 0.6 s after the kill (area5/death 13720): the clip plays
+        // to its settled pose in that time (or its own, if shorter) and holds it.
+        const RAGDOLL_SECS:f32=0.6;
+        let phase=((t-k.tick as f32)/d.hz/(clip.duration*settle).clamp(0.01,RAGDOLL_SECS)).clamp(0.,1.)*settle;
         let globals=self.world.rig.global(&clip.pose(phase));
         let base=Mat4::from_rotation_translation(Quat::from_rotation_z(c.yaw),p.pos()+c.shift);
         Some((base,globals,p.ct))
     }
-    /// Pelvis of track `i`'s corpse this round, CS2's death cam pivot (its ragdoll origin).
-    pub fn corpse_origin(&self,d:&Demo,t:f32,i:usize,corpses:&[Corpse])->Option<Vec3>{
+    /// Pelvis of track `i`'s corpse this round, CS2's death cam pivot (its ragdoll origin), and
+    /// where its head, hands and feet are, which the death cam keeps clear of.
+    pub fn corpse_origin(&self,d:&Demo,t:f32,i:usize,corpses:&[Corpse])->Option<(Vec3,Vec<Vec3>)>{
         let (first,last)=Self::round_kills(d,t);
         let n=(first..last).rev().find(|&n|d.kills[n].victim==d.tracks[i].id)?;
         let (base,globals,_)=self.corpse(d,t,&d.kills[n],*corpses.get(n)?)?;
-        let pelvis=self.world.rig.find("pelvis").unwrap_or(0);
-        Some(base.transform_point3(globals.get(pelvis)?.w_axis.truncate()))
+        let at=|b:&str|Some(base.transform_point3(globals.get(self.world.rig.find(b)?)?.w_axis.truncate()));
+        let limbs=["head_0","hand_L","hand_R","knee_L","knee_R","ankle_L","ankle_R"].iter().filter_map(|b|at(b)).collect();
+        Some((at("pelvis")?,limbs))
     }
     fn bodies(&self,d:&Demo,t:f32,poses:&[Option<Pose>],corpses:&[Corpse],draws:&mut Vec<Draw>){
         let (first,last)=Self::round_kills(d,t);
@@ -599,7 +615,9 @@ impl Library{
 }
 /// A kill's corpse placement, from `Library::corpses`.
 #[derive(Clone,Copy,Default)]
-pub struct Corpse{yaw:f32,shift:Vec3}
+pub struct Corpse{yaw:f32,shift:Vec3,clip:usize}
+/// Angle in radians wrapped to [-pi, pi].
+fn wrap(a:f32)->f32{(a+std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)-std::f32::consts::PI}
 fn apply(base:&mut [crate::anim::Joint],layer:&[crate::anim::Joint],additive:bool,weight:f32){
     for (a,b) in base.iter_mut().zip(layer){
         let mut target=*b;
