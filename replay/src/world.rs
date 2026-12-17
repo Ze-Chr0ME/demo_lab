@@ -46,29 +46,56 @@ pub struct World {
     pub sun: Lightmap,
     /// Dust II's sky: a BC6H cube map, level 0, six faces back to back (None if unreadable).
     pub sky: Option<Lightmap>,
+    pub particles: [Option<ParticleSheet>; 6],
     pub skybox: Option<Skybox>,
-    pub flames: Option<Flames>,
 }
 
-pub struct Flames {
+/// Keep frames grouped by sequence. Valve trims and packs them irregularly,
+/// so sampling outside the cropped rectangle can pick up an unrelated frame.
+pub struct ParticleSheet {
     pub image: Lightmap,
-    pub frames: Vec<[f32; 4]>,
+    pub format: PixelFormat,
+    pub sequences: Vec<Vec<ParticleFrame>>,
 }
+#[derive(Clone, Copy)]
+pub struct ParticleFrame {
+    pub uv: [f32; 4],
+    pub bounds: [f32; 4],
+}
+impl ParticleSheet {
+    fn load_all(a: &Archive) -> [Option<Self>; 6] {
+        // Order matches the samplers in render::Sprites.
+        [
+            "inferno_fx/molotov_groundfire_main_center",
+            "inferno_fx/incendiary_groundfire_main_center",
+            "explosions_fx/explosion_hegrenade_smoke_core",
+            "explosions_fx/explosion_hegrenade_embers",
+            "inferno_fx/incen_explosion_child_sprays",
+            "explosions_fx/explosion_hegrenade",
+        ].map(|name| Self::load(a, name).map_err(|e| eprintln!("Particle fallback for {name}: {e:#}")).ok())
+    }
 
-impl Flames {
-    fn load(a: &Archive) -> Result<Self> {
-        let effect = a.kv("particles/inferno_fx/molotov_child_flame01a.vpcf")?;
-        let renderer = array(&effect, "m_Renderers").first().context("Missing flame renderer")?;
+    fn load(a: &Archive, name: &str) -> Result<Self> {
+        let effect = a.kv(&format!("particles/{name}.vpcf"))?;
+        let renderer = array(&effect, "m_Renderers").first().context("Missing particle renderer")?;
         let path = array(renderer, "m_vecTexturesInput").first()
             .and_then(|v| v.get("m_hTexture")).and_then(Value::as_str)
-            .context("Missing flame texture")?;
+            .context("Missing particle texture")?;
         let tex = a.texture(path)?;
-        let seq = tex.sheet().and_then(|s| s.sequences.first()).context("Missing flame sheet")?;
-        ensure!(!seq.frames.is_empty(), "Empty flame sequence");
-        let frames: Vec<_> = seq.frames.iter().map(|f| f.uncropped).collect();
-        let image = Lightmap { w: tex.width() as i32, h: tex.height() as i32, data: tex.to_rgba8()? };
-        eprintln!("Fire: {} frames from {path}", frames.len());
-        Ok(Self { image, frames })
+        let sequences = if let Some(sheet) = tex.sheet() {
+            sheet.sequences.iter().filter(|s| !s.frames.is_empty()).map(|s| {
+                s.frames.iter().map(|f| ParticleFrame { uv: f.uncropped, bounds: f.cropped }).collect()
+            }).collect::<Vec<_>>()
+        } else {
+            let full = [0., 0., 1., 1.];
+            vec![vec![ParticleFrame { uv: full, bounds: full }]]
+        };
+        ensure!(!sequences.is_empty(), "Empty particle sheet");
+        let format = tex.format();
+        ensure!(matches!(format, PixelFormat::Bc1 | PixelFormat::Bc3 | PixelFormat::Bc6h | PixelFormat::Bc7),
+            "Unsupported particle format {format:?}");
+        let image = Lightmap { w: tex.width() as i32, h: tex.height() as i32, data: tex.mips()[0].clone() };
+        Ok(Self { image, format, sequences })
     }
 }
 #[derive(Debug)]
@@ -811,7 +838,7 @@ impl World {
             now.elapsed()
         );
         Ok(Self {
-            flames: Flames::load(&a).map_err(|e| eprintln!("Using procedural flames: {e:#}")).ok(),
+            particles: ParticleSheet::load_all(&a),
             models,
             smoke: crate::smoke::Material::load(&a),
             surfaces,

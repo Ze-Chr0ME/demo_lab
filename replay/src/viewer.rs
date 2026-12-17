@@ -57,6 +57,7 @@ pub struct Viewer {
     textures: hud::Textures,
     scores: stats::History,
     impacts: Vec<crate::impacts::Impact>,
+    scorches: Vec<crate::grenades::Scorch>,
     clouds: Vec<crate::smoke::Cloud>,
     corpses: Vec<crate::models::Corpse>,
     shots: Option<Shots>,
@@ -141,6 +142,7 @@ impl Viewer {
         Self {
             trail_sides: overlay::trail_sides(&d),
             impacts: vec![],
+            scorches: vec![],
             clouds: vec![],
             corpses: vec![],
             hud_ready: false,
@@ -172,6 +174,7 @@ impl Viewer {
         }
     }
     pub fn prepare_scene(&mut self, renderer: &Renderer) {
+        self.scorches = crate::grenades::Scorch::collect(&self.d, &renderer.surfaces);
         self.clouds = crate::smoke::prepare(&self.d, &renderer.surfaces);
         self.impacts = crate::impacts::collect(&self.d,&renderer.surfaces);
         self.corpses = renderer.models.corpses(&self.d, &renderer.surfaces);
@@ -830,6 +833,10 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                 let vp = Mat4::perspective_rh_gl(vfov, rect.aspect_ratio(), 1.5, 11000.) * camera;
                 let mut dynamic = Vec::with_capacity(3);
                 let smokes = crate::smoke::frame(&self.d, &self.clouds, self.t);
+                let mut sprites = actors::sprites(&self.d,self.t);
+                let mut lights = vec![];
+                crate::grenades::append(&mut sprites, &mut lights, &self.d, self.t, &self.scorches);
+                crate::impacts::append(&mut sprites,&self.impacts,&self.d,self.t,eye);
                 let draws=renderer.models.draws(&self.d,self.t,&poses,&self.corpses,(self.free.is_none() && dead.is_none()).then_some(self.player),Some(self.player),eye);
                 // Fill only untouched depth pixels with a horizon gradient.
                 let slope = (vfov * 0.5).tan() * forward.truncate().length();
@@ -862,11 +869,8 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                             * Mat4::from_translation(Vec3::new(0., -2.5, -1.5)),
                         sync_gpu: self.bench.is_some(),
                         smokes,
-                        sprites: {
-                            let mut sprites = actors::sprites(&self.d,self.t);
-                            crate::impacts::append(&mut sprites,&self.impacts,&self.d,self.t,eye);
-                            sprites
-                        },
+                        sprites,
+                        lights,
                         desaturate: {
                             let r = &self.d.rounds[self.d.round_at(self.t)];
                             crate::render::freeze_grey(r.start as f32, r.live as f32, self.t)
@@ -886,6 +890,17 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                     self.damage_indicator(paint, rect, &p);
                 }
                 let m = rect.center();
+                if self.free.is_some() {
+                    let surfaces = &renderer.surfaces;
+                    let veil = crate::grenades::veil(&self.d, self.t, eye, forward, |p| {
+                        let to = p - eye;
+                        surfaces.cast(eye, to.normalize_or_zero(), (to.length() - 8.).max(0.)).is_none()
+                    });
+                    if veil > 0.003 {
+                        let [r, g, b] = crate::grenades::VEIL_COLOR;
+                        paint.rect_filled(rect, 0., Color::from_rgba_unmultiplied(r, g, b, (veil * 255.) as u8));
+                    }
+                }
                 if self.free.is_none() && dead.is_none() {
                     let alpha = self
                         .d
@@ -1104,7 +1119,7 @@ mod tests {
     #[test]
     fn smoke_wake_and_blast_recover_on_seek() {
         let mut d = fixture().d;
-        d.effects.push(crate::demo::Effect { start: 100, end: 600, pos: [0.; 3], smoke: true });
+        d.effects.push(crate::demo::Effect { start: 100, end: 600, pos: [0.; 3], incendiary: false, smoke: true, flames: vec![] });
         let center = Vec3::Z * 78.;
         d.flights.push((200, center.into(), 2, 1));
         d.detonations.push((250, center.into(), 2));
@@ -1127,7 +1142,7 @@ mod tests {
     fn smoke_channels_follow_recorded_impacts_and_refill_on_seek() {
         let mut d = fixture().d;
         d.effects.push(crate::demo::Effect {
-            start: 100, end: 600, pos: [0.; 3], smoke: true,
+            start: 100, end: 600, pos: [0.; 3], smoke: true, incendiary: false, flames: vec![],
         });
         d.items.push("ak47".into());
         let shooter = &mut d.tracks[0].poses[0];

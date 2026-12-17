@@ -131,6 +131,52 @@ pub struct Effect {
     pub end: i32,
     pub pos: [f32; 3],
     pub smoke: bool,
+    pub incendiary: bool,
+    /// Fire only: each burning spot of the inferno (CInferno m_firePositions) and the tick it ignited.
+    pub flames: Vec<(i32, [f32; 3])>,
+}
+#[derive(Default)]
+struct Inferno {
+    incendiary: Option<bool>,
+    spots: Vec<(i32, [f32; 3])>,
+}
+
+/// The projectile dataset contains one row per fire. The network entity also
+/// records the position and ignition tick of each spot as the fire spreads.
+fn infernos(parser: &Parser) -> Result<HashMap<(i32, u32), Inferno>> {
+    let classes = std::collections::HashSet::from(["CInferno"]);
+    let mut out = HashMap::new();
+    let mut keys = None;
+    parser.run_to_end_filtered(&classes, |ctx| {
+        for (_, e) in ctx.entities().iter() {
+            if !e.active || &*e.class_name != "CInferno" {
+                continue;
+            }
+            let Some(ser) = ctx.serializers().get(&e.class_name) else { continue };
+            let (count, kind, positions) = keys.get_or_insert_with(|| {
+                let pos: [_; 64] = std::array::from_fn(|i| ser.resolve_field_key(&format!("m_firePositions.{i}")));
+                (ser.resolve_field_key("m_fireCount"), ser.resolve_field_key("m_nInfernoType"), pos)
+            });
+            let n = (e.get_i64(*count).max(0) as usize).min(positions.len());
+            let fire: &mut Inferno = out.entry((e.index, e.serial)).or_default();
+            if e.field_value(*kind).is_some() {
+                fire.incendiary = match e.get_i64(*kind) {
+                    0 => Some(false),
+                    1 => Some(true),
+                    _ => None,
+                };
+            }
+            // m_fireCount grows as new spots ignite. Do not insert placeholder
+            // zero vectors when older serializers omit individual array entries.
+            for &key in positions.iter().take(n).skip(fire.spots.len()) {
+                if e.field_value(key).is_none() { break; }
+                let p = e.get_vector3(key);
+                if !Vec3::from(p).is_finite() { break; }
+                fire.spots.push((ctx.tick(), p));
+            }
+        }
+    })?;
+    Ok(out)
 }
 /// Grenade model ids (weapons/models/grenade/<id>/), indexed by flight kind.
 pub const GRENADES: [&str; 6] = ["smokegrenade", "flashbang", "hegrenade", "molotov", "incendiary", "decoy"];
@@ -333,7 +379,7 @@ impl Demo {
             use std::hash::{DefaultHasher, Hash, Hasher};
             let mut h = DefaultHasher::new();
             (path.canonicalize().ok(), meta.len(), meta.modified().ok()).hash(&mut h);
-            d.cache_dir().join(format!("v16-smoke1-{:016x}.bin", h.finish()))
+            d.cache_dir().join(format!("v16-inferno2-smoke1-{:016x}.bin", h.finish()))
         });
         if let Some(file) = &cache
             && let Ok(raw) = fs::read(file)
@@ -443,7 +489,26 @@ impl Demo {
             eprintln!("Item events unavailable: {e:#}");
             vec![]
         });
-        let projectiles = parser.projectiles()?;
+        let (projectiles, fires) = rayon::join(|| parser.projectiles(), || infernos(&parser));
+        let projectiles = projectiles?;
+        let mut fires = fires.unwrap_or_else(|e| {
+            eprintln!("Inferno flames unavailable: {e:#}");
+            HashMap::new()
+        });
+        // Both fire grenades use CMolotovProjectile. The weapon_fire event
+        // distinguishes them even when a player picked up the other side's kit.
+        let throws: Vec<_> = events.shots.iter().filter_map(|s| {
+            let ct = match s.weapon.trim_start_matches("weapon_") {
+                "incgrenade" | "incendiary" => true,
+                "molotov" => false,
+                _ => return None,
+            };
+            Some((s.tick, s.steamid?, ct))
+        }).collect();
+        let fire_kind = |tick: i32, owner: Option<u64>| {
+            throws.iter().rev().find(|&&(at, id, _)| Some(id) == owner
+                && at <= tick + 2 && tick - at <= (hz * 4.) as i32).map(|t| t.2)
+        };
         let effects: Vec<_> = projectiles
             .smokes
             .iter()
@@ -452,12 +517,22 @@ impl Demo {
                 end: s.end_tick,
                 pos: [s.x, s.y, s.z],
                 smoke: true,
+                incendiary: false,
+                flames: vec![],
             })
-            .chain(projectiles.fires.iter().map(|s| Effect {
-                start: s.start_tick,
-                end: s.end_tick,
-                pos: [s.x, s.y, s.z],
-                smoke: false,
+            .chain(projectiles.fires.iter().map(|s| {
+                let fire = fires.remove(&(s.entity_id, s.entity_serial)).unwrap_or_default();
+                Effect {
+                    start: s.start_tick,
+                    end: s.end_tick,
+                    pos: [s.x, s.y, s.z],
+                    smoke: false,
+                    incendiary: fire.incendiary.or_else(|| fire_kind(s.start_tick, s.thrower_steamid))
+                        .unwrap_or_else(|| s.thrower_side.as_deref().is_some_and(|x| x.eq_ignore_ascii_case("ct"))),
+                    // The entity can appear a few ticks before inferno_startburn.
+                    flames: fire.spots.into_iter().filter(|(at, _)| *at <= s.end_tick)
+                        .map(|(at, p)| (at.max(s.start_tick), p)).collect(),
+                }
             }))
             .collect();
         // Source reuses entity slots. Assign each trajectory its own ID so
@@ -469,7 +544,11 @@ impl Demo {
             .map(|s| {
                 let next = flight_ids.len() as i32;
                 let id = flight_ids.entry((s.entity_id, s.entity_serial, s.start_tick)).or_insert(next);
-                (s.tick, [s.x, s.y, s.z], grenade_kind(&s.grenade_type), *id)
+                let mut kind = grenade_kind(&s.grenade_type);
+                if matches!(kind, 3 | 4) && let Some(ct) = fire_kind(s.start_tick, s.thrower_steamid) {
+                    kind = if ct { 4 } else { 3 };
+                }
+                (s.tick, [s.x, s.y, s.z], kind, *id)
             })
             .collect();
         flights.sort_unstable_by_key(|s| s.0);
@@ -670,7 +749,9 @@ impl Demo {
             drops.push(Drop { start: *tick, end, item: "c4".into(), pos: *pos, yaw: 0., planted });
         }
         drops.extend(decoys.iter().map(|e| Drop {
-            start:e.start, end:e.end, item:"decoy".into(), pos:e.pos, yaw:0., planted:false
+            start: e.start,
+            end: e.end + (crate::grenades::DECOY_CASING_TAIL * hz).round() as i32,
+            item: "decoy".into(), pos: e.pos, yaw: 0., planted: false
         }));
         drops.sort_by_key(|d| d.start);
         // The sound plays at the attacker's origin: the nearest pawn is the attacker.
@@ -820,6 +901,14 @@ mod tests {
         assert!(d.rounds.windows(2).all(|rs| rs[0].start < rs[1].start));
         assert!(d.shots.windows(2).all(|ss| ss[0].0 <= ss[1].0));
         assert_eq!(d.items[0], "");
+        let fires: Vec<_> = d.effects.iter().filter(|e| !e.smoke).collect();
+        for e in &fires {
+            assert!(e.flames.windows(2).all(|f| f[0].0 <= f[1].0));
+            assert!(e.flames.iter().all(|(tick, p)| (e.start..=e.end).contains(tick) && Vec3::from(*p).is_finite()));
+        }
+        eprintln!("{} infernos, {} with positions, {} incendiaries", fires.len(),
+            fires.iter().filter(|e| !e.flames.is_empty()).count(),
+            fires.iter().filter(|e| e.incendiary).count());
         assert!(d.tracks.iter().flat_map(|t| &t.poses).any(|p| p.clip.is_some_and(|n| n > 0)));
         let poses = || d.tracks.iter().flat_map(|t| &t.poses);
         assert!(poses().all(|p| (5.0..=120.0).contains(&p.fov) && (0.0..=1.0).contains(&p.duck)));

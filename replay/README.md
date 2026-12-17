@@ -83,17 +83,21 @@ grid flood-filled from the map's triangles. A ray marcher uses the
 installed smoke material and its 3D noise texture, with a procedural fallback. Scene
 depth clips the smoke at walls and players. Spectator X-ray outlines remain visible
 through dense smoke. Growth, fading and disturbance are reconstructed from demo time,
-so seeking directly to a tick produces the same cloud. Molotovs and incendiaries burn
-with an animated flame sheet from the installed Molotov particle definition. The spread
-is approximate, with a procedural fallback if the texture is missing. HE grenades leave
+so seeking directly to a tick produces the same cloud. HE grenades leave
 a brief wake in smoke. At detonation a flash lights the cloud before a larger gap
 opens. The gap closes over about two seconds, with the top of the cloud recovering
 last. Gunfire leaves brief channels based on recorded impacts near the shooter's
 aim, or the aim direction when impacts are missing. The recorded fade flag ends the cloud. The simulation approximates CS2's
 flow, team tint, lighting and timing. The demo records which cells smoke may reach, not
 a density field for each frame. Flashbangs flare and a flashed POV fades back in using the recorded blind
-duration. Deployed decoys play simulated bursts between activation and detonation. The
-cadence is approximate because the demo omits individual decoy shots.
+duration. Deployed decoys emit sparks and wisps of smoke. Their simulated bursts use an
+estimated cadence because the demo omits individual decoy shots.
+
+Molotovs and incendiaries use separate flame sheets from the installed game. The viewer
+reads where and when each patch of fire ignited from the demo and estimates the spread
+when those fields are missing. HE blasts and ground fire light nearby surfaces and leave
+scorch marks. Individual particles are reconstructed from demo time so seeking back
+repeats the same effect.
 
 **Shots and damage.** Shots show muzzle
 flashes and tracers. Sparks and wall marks use recorded impact coordinates when available,
