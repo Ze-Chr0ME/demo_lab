@@ -16,13 +16,27 @@ pub struct Scorch {
 impl Scorch {
     pub fn collect(d: &Demo, map: &Surfaces) -> Vec<Self> {
         let mut marks = vec![];
-        let mut place = |at, p: [f32; 3], radius, seed, burn| {
+        let mut place = |at, p: [f32; 3], radius: f32, seed, burn| {
             let origin = Vec3::from(p) + Vec3::Z * 6.;
             // Avoid floating marks under airbursts or in gaps in the mesh.
             if let Some(hit) = map.cast(origin, -Vec3::Z, 24.) {
+                // The center triangle may slope away from the adjacent paving.
+                // Sample a ring around the footprint and raise the plane just
+                // enough to clear small ridges. Ignore stairs and nearby props.
+                let mut lift: f32 = 0.;
+                for i in 0..8 {
+                    let (s, c) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+                    let edge = hit.pos + Vec3::new(s, c, 0.) * (radius * 0.62);
+                    if let Some(q) = map.cast(edge + Vec3::Z * 8., -Vec3::Z, 16.) {
+                        let dz = (q.pos - hit.pos).dot(hit.normal);
+                        if dz < 5. {
+                            lift = lift.max(dz);
+                        }
+                    }
+                }
                 marks.push(Self {
                     at,
-                    pos: hit.pos + hit.normal * 1.5,
+                    pos: hit.pos + hit.normal * (lift + 0.65),
                     normal: hit.normal,
                     radius,
                     seed,
