@@ -77,13 +77,16 @@ Dropped weapons and grenades, defuse kits from dead CTs and the dropped or plant
 on the ground with their game models until picked up or the next round.
 
 **Grenades.** Projectiles fly with their game models, interpolated per tick. Smokes are
-raymarched volumes that sit on the ground and hide players. Molotovs and incendiaries burn
-with an animated flame sheet from the installed Molotov particle definition. The spread
-is approximate, with a procedural fallback if the texture is missing. HE grenades leave
-a brief wake in smoke and a larger opening at detonation. The smoke refills over about
-two seconds. Flashbangs flare and a flashed POV fades back in using the recorded blind
-duration. Deployed decoys play simulated bursts between activation and detonation. The
-cadence is approximate because the demo omits individual decoy shots.
+raymarched volumes that sit on the ground and hide players. HE grenades leave a brief
+wake in smoke and a larger opening at detonation. The smoke refills over about two seconds.
+
+Molotovs and incendiaries use separate flame sheets from the installed game. The viewer
+reads where and when each patch of fire ignited from the demo and estimates the spread
+when those fields are missing. HE blasts and ground fire light nearby surfaces and leave
+scorch marks. Individual particles are reconstructed from demo time so seeking back
+repeats the same effect. Flashbangs flare and a flashed POV fades back in using the
+recorded blind duration. Deployed decoys emit sparks and wisps of smoke. Their simulated
+bursts use an estimated cadence because the demo omits individual decoy shots.
 
 **Shots and damage.** Shots show muzzle
 flashes and tracers. Sparks and wall marks use recorded impact coordinates when available,
