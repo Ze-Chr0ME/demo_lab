@@ -25,6 +25,31 @@ pub(super) fn flash(o: &mut Out, lights: &mut Vec<Light>, pos: Vec3, elapsed: f3
     });
 }
 
+// A free camera in CS2 is flashed too: a bluish-white veil over the scene (not the HUD)
+// that decays with a ~0.5 s time constant. Its strength follows the game's flash
+// falloff: line of sight, distance and how directly the camera faces the burst.
+const VEIL_RANGE: f32 = 1500.;
+const VEIL_PEAK: f32 = 0.046;
+const VEIL_DECAY: f32 = 0.42;
+pub(crate) const VEIL_COLOR: [u8; 3] = [230, 241, 255];
+
+pub(crate) fn veil(d: &Demo, t: f32, eye: Vec3, forward: Vec3, clear: impl Fn(Vec3) -> bool) -> f32 {
+    let first = d.detonations.partition_point(|b| (b.0 as f32) < t - d.hz * 4.);
+    let mut v: f32 = 0.;
+    for &(at, pos, kind) in d.detonations[first..].iter().take_while(|b| b.0 as f32 <= t) {
+        let age = (t - at as f32) / d.hz - DELAY;
+        let to = Vec3::from(pos) - eye;
+        let dist = to.length();
+        if kind != 1 || age < 0. || dist >= VEIL_RANGE || !clear(Vec3::from(pos)) {
+            continue;
+        }
+        let dot = forward.dot(to / dist.max(1.));
+        let facing = if dot >= 0.6 { 1. } else if dot >= 0.3 { 0.7 } else if dot >= -0.2 { 0.4 } else { 0.2 };
+        v = v.max(VEIL_PEAK * (1. - dist / VEIL_RANGE) * facing * (-age / VEIL_DECAY).exp());
+    }
+    v.min(0.9)
+}
+
 fn sparks(o: &mut Out, pos: Vec3, age: f32, seed: f32) {
     if !(0. ..LIFETIME).contains(&age) {
         return;

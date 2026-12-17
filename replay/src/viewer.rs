@@ -890,6 +890,17 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                     self.damage_indicator(paint, rect, &p);
                 }
                 let m = rect.center();
+                if self.free.is_some() {
+                    let surfaces = &renderer.surfaces;
+                    let veil = crate::grenades::veil(&self.d, self.t, eye, forward, |p| {
+                        let to = p - eye;
+                        surfaces.cast(eye, to.normalize_or_zero(), (to.length() - 8.).max(0.)).is_none()
+                    });
+                    if veil > 0.003 {
+                        let [r, g, b] = crate::grenades::VEIL_COLOR;
+                        paint.rect_filled(rect, 0., Color::from_rgba_unmultiplied(r, g, b, (veil * 255.) as u8));
+                    }
+                }
                 if self.free.is_none() && dead.is_none() {
                     let alpha = self
                         .d

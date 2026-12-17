@@ -13,6 +13,7 @@ use glam::Vec3;
 mod scorch;
 pub use scorch::Scorch;
 mod signals;
+pub(crate) use signals::{VEIL_COLOR, veil};
 
 // The casing is still visible for the first two frames of the final spark.
 pub(crate) const DECOY_CASING_TAIL: f32 = signals::DELAY + 2. / 64.;
