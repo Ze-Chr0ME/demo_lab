@@ -72,7 +72,8 @@ The bodies, first-person sleeves and gloves are skinned on the GPU, driven by CS
 air time and aim pitch, with draw, reload and shoot layers timed from demo events. True view
 shows the first-person arms, gloves and viewmodel animations. Weapons use the game's
 models, including knife variants and Dual Berettas, without skins. Dead players play one
-of CS2's death clips and stay down until the round ends.
+of CS2's death clips, chosen by the direction of the fatal hit, at ragdoll pace and stay down
+until the round ends.
 Dropped weapons and grenades, defuse kits from dead CTs and the dropped or planted C4 lie
 on the ground with their game models until picked up or the next round.
 
@@ -108,8 +109,9 @@ and the scope mask are approximations.
 **Spectator overlays.** As in CS2's demo spectator view, living players glow in their team color
 through walls, with hidden parts darkened, and carry a tag with weapon icon, name and health.
 Grenades leave a thin trajectory trail in the thrower's team color for 2.5 s. A hit shows a red glow
-on the screen edge facing the attacker. After the spectated player dies, the camera holds their
-last eye position, turning with their recorded view, for 3.8 s before Follow alive switches.
+on the screen edge facing the attacker. After the spectated player dies, the camera orbits their
+corpse, turning with their recorded view, for 3.09 s after the kill. Follow alive then cuts to the
+killer, or the next living player if the killer is dead, as CS2's spectator does.
 First-person arms wear the player's recorded gloves, without paint kits.
 
 **Lighting.** Dust II uses the map's baked irradiance and shadow masks, sun and
@@ -152,9 +154,10 @@ These environment variables are for development:
 | `--window-pos X,Y` / `DUST_REPLAY_POS` | Place the window (e.g. on a second monitor) |
 | `--size WxH` | Window inner size in points, e.g. `1600x900` |
 | `--player NAME` | Open in this player's eyes (name or SteamID64) |
-| `DUST_SHOTS=<dir>`, `DUST_SHOT_TICKS=a,b,c` | Paused True view of `--player` at each tick (effects at their age then), whole-window PNG with HUD to `<dir>/shot_<tick>.png`, then exit; window opens without focus |
+| `DUST_SHOTS=<dir>`, `DUST_SHOT_TICKS=a,b,c` | Paused True view of `--player` at each tick, following kills like CS2 (death cam, then the killer) (effects at their age then), whole-window PNG with HUD to `<dir>/shot_<tick>.png`, then exit; window opens without focus |
 | `DUST_SHOT_CAM=x,y,z,pitch,yaw` | With `DUST_SHOTS`: a fixed free camera (eye position) instead of True view |
-| `DUST_SHOT_CAMS=name=tick:x,y,z,pitch,yaw;...` | With `DUST_SHOTS`: named shots, each with its own camera, saved as `shot_<name>.png` |
+| `DUST_SHOT_CAMS=name=tick:x,y,z,pitch,yaw[:player[:from]];...` | With `DUST_SHOTS`: named shots, each with its own camera (and optionally the spectated player for the HUD and `from` below), saved as `shot_<name>.png` |
+| `DUST_SHOT_FROM=<tick>` | With `DUST_SHOTS`: the tick the CS2 reference recording started from, for HUD that CS2 replays after a demo skip (the round-1 alert) |
 | `DUST_SHOT_CINEMA=1` | With `DUST_SHOTS`: hide the viewer's own bars (like CS2 with `demo_ui_mode 0`) |
 | `DUST_FPS_CAP=<fps>` | Frame-rate cap (0 = off). Benchmark and screenshot runs default to 60; benchmark times count only work, not the cap's sleep |
 | `DUST_CAPTURE=<dir>` | Benchmark: dump 3D frames as raw RGBA |

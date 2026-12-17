@@ -17,8 +17,12 @@ mod overlay;
 pub use hud::init as init_hud;
 use std::{sync::Arc, time::Instant};
 
-/// CS2 keeps the death cam this long before switching to a living player (reference area5/death).
-const DEATH_HOLD: f32 = 3.8;
+/// CS2 keeps the death cam this long after the kill tick, then cuts to the killer's eyes
+/// (reference area5/death: kill at 13682, death cam through 13879, killer from 13880).
+const DEATH_HOLD: f32 = 3.09;
+/// CS2 shows the "match start" alert for about this long after round 1 goes live or a demo
+/// skip lands in round 1, fading out over the last half second (reference he_molly, he5, mo2).
+const BANNER_SECS: f32 = 2.8;
 pub const ACCENT: Color = Color::from_rgb(99, 228, 203);
 const CT: Color = Color::from_rgb(119, 193, 255);
 const T: Color = Color::from_rgb(255, 185, 101);
@@ -61,6 +65,8 @@ pub struct Viewer {
     clouds: Vec<crate::smoke::Cloud>,
     corpses: Vec<crate::models::Corpse>,
     shots: Option<Shots>,
+    /// Tick where playback last landed after a seek (CS2 replays the round-1 alert then).
+    banner_from: f32,
     /// Per flight: thrower side (CT) and first tick.
     trail_sides: std::collections::HashMap<i32, (bool, i32)>,
 }
@@ -69,8 +75,17 @@ struct Shots {
     dir: std::path::PathBuf,
     /// Remaining ticks, next one last.
     ticks: Vec<f32>,
-    /// DUST_SHOT_CAMS=name=tick:x,y,z,pitch,yaw;... : named shots, each with its own free camera.
-    named: Vec<(String, f32, Pose)>,
+    /// DUST_SHOT_CAMS=name=tick:x,y,z,pitch,yaw[:player[:from]];... : named shots, each with its
+    /// own free camera, optionally the spectated player (HUD) and the tick the CS2 recording
+    /// started from.
+    named: Vec<(String, f32, Pose, Option<String>, Option<f32>)>,
+    /// DUST_SHOT_FROM=<tick>: the tick the CS2 reference recording started from (its last demo
+    /// skip); seek-dependent HUD such as the round-1 alert counts from there. Default: each shot.
+    from: Option<f32>,
+    /// Player the shots start on (--player), before following kills like CS2's spectator.
+    base: Option<usize>,
+    /// The current named shot's spectated player.
+    player: Option<usize>,
     /// Tick being captured, frames rendered at it, screenshot requested.
     at: Option<(f32, u32, bool)>,
     /// DUST_SHOT_CAM=x,y,z,pitch,yaw: a fixed free camera (eye position) instead of True view.
@@ -87,15 +102,17 @@ impl Shots {
             .filter_map(|t| t.trim().parse().ok())
             .collect();
         ticks.reverse();
-        let mut named: Vec<(String, f32, Pose)> = std::env::var("DUST_SHOT_CAMS")
+        let mut named: Vec<_> = std::env::var("DUST_SHOT_CAMS")
             .unwrap_or_default()
             .split(';')
             .filter_map(|e| {
                 let (name, rest) = e.trim().split_once('=')?;
-                let (tick, cam) = rest.split_once(':')?;
-                let n: Vec<f32> = cam.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-                let tick: f32 = tick.trim().parse().ok()?;
-                (n.len() == 5).then(|| (name.to_string(), tick, Pose { xyz: [n[0], n[1], n[2]], pitch: n[3], yaw: n[4], ..Pose::default() }))
+                let mut parts = rest.splitn(4, ':');
+                let tick: f32 = parts.next()?.trim().parse().ok()?;
+                let n: Vec<f32> = parts.next()?.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                let player = parts.next().map(str::to_owned).filter(|p| !p.is_empty());
+                let from = parts.next().and_then(|f| f.trim().parse().ok());
+                (n.len() == 5).then(|| (name.to_string(), tick, Pose { xyz: [n[0], n[1], n[2]], pitch: n[3], yaw: n[4], ..Pose::default() }, player, from))
             })
             .collect();
         named.reverse();
@@ -107,7 +124,8 @@ impl Shots {
             let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
             (n.len() == 5).then(|| Pose { xyz: [n[0], n[1], n[2]], pitch: n[3], yaw: n[4], ..Pose::default() })
         });
-        Some(Self { dir, ticks, named, at: None, cam, name: None })
+        let from = std::env::var("DUST_SHOT_FROM").ok().and_then(|f| f.trim().parse().ok());
+        Some(Self { dir, ticks, named, at: None, cam, name: None, from, base: None, player: None })
     }
 }
 fn save_png(path: &std::path::Path, image: &egui::ColorImage) -> anyhow::Result<()> {
@@ -171,6 +189,7 @@ impl Viewer {
             bench: bench.then(Vec::new),
             zoom_cuts,
             shots: if bench { None } else { Shots::from_env() },
+            banner_from: t,
         }
     }
     pub fn prepare_scene(&mut self, renderer: &Renderer) {
@@ -188,6 +207,7 @@ impl Viewer {
         if let Some(t) = tick {
             let first = self.d.rounds.first().map_or(0., |r| r.start as f32);
             self.t = t.clamp(first, self.d.end());
+            self.banner_from = self.t;
         }
         if let Some(i) = player.and_then(|who| {
             let id = who.parse::<u64>().ok();
@@ -199,6 +219,48 @@ impl Viewer {
             // Staying with that player after their death is what "open in their eyes" means.
             self.auto = false;
         }
+    }
+    /// Tick at which track `i` died this round, if dead at `t`: its kill event, else the first
+    /// tick after its last living pose.
+    fn death_tick(&self, i: usize, t: f32) -> Option<i32> {
+        let track = &self.d.tracks[i];
+        if track.at(t).is_some_and(|p| p.hp > 0) {
+            return None;
+        }
+        let n = track.poses.partition_point(|p| p.tick as f32 <= t);
+        let last = track.poses[..n].iter().rev().find(|p| p.hp > 0)?;
+        if last.tick < self.d.rounds[self.d.round_at(t)].start {
+            return None;
+        }
+        let kill = self.d.kills.iter().rev().find(|k| k.victim == track.id && k.tick > last.tick && k.tick as f32 <= t);
+        Some(kill.map_or(last.tick + 1, |k| k.tick))
+    }
+    /// Who CS2's spectator shows at `t` when it started on track `i`: a dead player's death cam
+    /// for DEATH_HOLD, then their killer if alive, else the next living player; repeated, so a
+    /// killer who dies in turn hands over to their own killer (area5/death: Ze-Chrome- to
+    /// Neko-chłopak to gurt). Depends only on demo data, so seeking reproduces it.
+    fn observed(&self, mut i: usize, t: f32) -> usize {
+        let n = self.d.tracks.len();
+        for _ in 0..n {
+            let Some(died) = self.death_tick(i, t) else { return i };
+            let at = died as f32 + DEATH_HOLD * self.d.hz;
+            if t < at {
+                return i;
+            }
+            let id = self.d.tracks[i].id;
+            let alive = |j: usize| self.d.tracks[j].at(at).is_some_and(|p| p.hp > 0);
+            let killer = self.d.kills.iter().rev().find(|k| k.victim == id && k.tick == died).map(|k| k.killer);
+            let next = killer
+                .filter(|&k| k != id && k != 0)
+                .and_then(|k| self.d.tracks.iter().position(|p| p.id == k))
+                .filter(|&j| alive(j))
+                .or_else(|| (1..n).map(|s| (i + s) % n).find(|&j| alive(j)));
+            match next {
+                Some(j) => i = j,
+                None => return i,
+            }
+        }
+        i
     }
     fn switch(&mut self, step: isize) {
         let n = self.d.tracks.len() as isize;
@@ -313,6 +375,8 @@ impl Viewer {
         const CHASE_MAX: f32 = 96.;
         const CHASE_SPEED: f32 = 48.;
         const WALL_OFFSET: f32 = 6.;
+        const LIMB_CLEAR: f32 = 14.;
+        const LIMB_REACH: f32 = 30.;
         let track = &self.d.tracks[self.player];
         if track.at(self.t).is_some_and(|p| p.hp > 0) {
             return None;
@@ -332,10 +396,22 @@ impl Viewer {
         p.scoped = false;
         p.punch = None;
         p.fov = 90.;
-        let origin = renderer.models.corpse_origin(&self.d, self.t, self.player, &self.corpses)
-            .unwrap_or(p.pos() + Vec3::Z * 8.) + Vec3::Z * DEAD_VIEW_HEIGHT;
+        let (pelvis, limbs) = renderer.models.corpse_origin(&self.d, self.t, self.player, &self.corpses)
+            .unwrap_or((p.pos() + Vec3::Z * 8., vec![]));
+        let origin = pelvis + Vec3::Z * DEAD_VIEW_HEIGHT;
         let back = -p.forward();
         let mut chase = (CHASE_MIN + CHASE_SPEED * age).min(CHASE_MAX);
+        // A limb swinging out toward the camera would fill the view: stop in front of any that
+        // comes within LIMB_CLEAR of the line of sight well behind the pivot (limbs near the
+        // pivot are what the death cam frames).
+        for b in limbs {
+            let v = b - origin;
+            let s = v.dot(back);
+            let h = (v - back * s).length();
+            if s > LIMB_REACH && h < LIMB_CLEAR && s < chase + LIMB_CLEAR {
+                chase = chase.min(s - (LIMB_CLEAR * LIMB_CLEAR - h * h).sqrt());
+            }
+        }
         // Hull trace (+-6 box): the box centre stops WALL_OFFSET short of a wall it meets head-on.
         let side = back.cross(Vec3::Z).normalize_or(Vec3::X);
         let up = side.cross(back);
@@ -768,6 +844,7 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
         };
         if seek {
             self.residual = 0.;
+            self.banner_from = self.t;
             crate::sound::stop();
         }
         if seek || self.speed > 2. {
@@ -795,13 +872,8 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
             crate::sound::mix_benchmark(if seek { 0. } else { elapsed }, samples.len() % 90 == 89);
         }
         let poses: Vec<_> = self.d.tracks.iter().map(|p| p.at(self.t)).collect();
-        if self.auto
-            && self.free.is_none()
-            && self.playing
-            && poses[self.player].is_none_or(|p| p.hp == 0)
-            && self.death_cam(renderer).is_none_or(|(_, age)| age > DEATH_HOLD)
-        {
-            self.switch(1)
+        if self.auto && self.free.is_none() && self.playing {
+            self.player = self.observed(self.player, self.t);
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::none())
@@ -950,7 +1022,7 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                 }
                 if !self.clean {
                     crate::render::spectator_fade(paint, rect);
-                    self.hud(ui, rect, p, &poses);
+                    self.hud(ui, rect, &poses);
                     if ctx.input(|i| i.key_down(Key::Tab)) || std::env::var_os("DUST_SCOREBOARD").is_some() {
                         self.scoreboard(ui, rect, &poses)
                     }
@@ -981,11 +1053,14 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
             }
             s.at = None;
         }
+        let base = *s.base.get_or_insert(self.player);
         if s.at.is_none() {
-            if let Some((name, tick, cam)) = s.named.pop() {
+            if let Some((name, tick, cam, player, from)) = s.named.pop() {
                 s.name = Some(name);
                 s.cam = Some(cam);
                 s.at = Some((tick, 0, false));
+                s.from = from;
+                s.player = player.and_then(|who| self.d.tracks.iter().position(|p| p.name.eq_ignore_ascii_case(&who)));
             } else if let Some(tick) = s.ticks.pop() {
                 s.at = Some((tick, 0, false));
             } else {
@@ -993,16 +1068,21 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                 return;
             }
         }
-        let Some((tick, frames, requested)) = &mut s.at else { return };
+        let Some((tick, _, _)) = s.at else { return };
+        let (cam, from, start) = (s.cam, s.from, s.player.unwrap_or(base));
         let first = self.d.rounds.first().map_or(0., |r| r.start as f32);
         self.t = tick.clamp(first, self.d.end());
         self.playing = false;
-        self.free = s.cam;
+        self.free = cam;
+        self.banner_from = from.unwrap_or(self.t);
+        // CS2's reference recordings follow kills like the live spectator does.
+        self.player = self.observed(start, self.t);
         // DUST_SHOT_CINEMA=1 hides the viewer's own bars but keeps the match HUD, like CS2
         // with demo_ui_mode 0.
         if std::env::var_os("DUST_SHOT_CINEMA").is_some() {
             self.transport = false;
         }
+        let Some(Shots { at: Some((_, frames, requested)), .. }) = &mut self.shots else { return };
         *frames += 1;
         let ready = self.hud_ready && hud::font_ready();
         if !*requested && ready && *frames > 8 {
@@ -1217,6 +1297,31 @@ mod tests {
         assert_eq!(v.player, 2);
         press(&mut v, Key::OpenBracket, false);
         assert_eq!(v.player, 0);
+    }
+    #[test]
+    fn death_cam_then_killer_chain() {
+        let mut v = fixture();
+        v.d.hz = 10.;
+        // Track 1 dies at 120 (killed by 3), track 3 at 160 (killed by 2).
+        let death = [Some(120), None, Some(160)];
+        for (track, died) in v.d.tracks.iter_mut().zip(death) {
+            track.poses = (100..200)
+                .map(|tick| Pose { tick, eye: 64., hp: if died.is_some_and(|d| tick >= d) { 0 } else { 100 }, ..Pose::default() })
+                .collect();
+        }
+        for (tick, killer, victim) in [(120, 3, 1), (160, 2, 3)] {
+            v.d.kills.push(crate::demo::Kill {
+                tick, killer, victim, item: String::new(), head: false, assister: 0,
+                flash_assist: false, noscope: false, wallbang: false, smoke: false,
+            });
+        }
+        // Hold is DEATH_HOLD * hz = 30.9 ticks after the kill.
+        assert_eq!(v.observed(0, 119.), 0);
+        assert_eq!(v.observed(0, 150.), 0);
+        assert_eq!(v.observed(0, 151.), 2);
+        assert_eq!(v.observed(0, 170.), 2);
+        assert_eq!(v.observed(0, 191.), 1);
+        assert_eq!(v.observed(1, 191.), 1);
     }
     #[test]
     fn step_pause_and_restart() {
