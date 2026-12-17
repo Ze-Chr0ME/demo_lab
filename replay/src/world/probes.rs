@@ -86,3 +86,33 @@ impl Atlas {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probe_boxes_use_world_space_and_stay_inside_one_face() {
+        let v = heatel::kv3::parse_text(
+            br#"{
+            origin = [10, 20, 30]
+            box_mins = [-2, -3, -4]
+            box_maxs = [2, 3, 4]
+            light_probe_atlas_x = 1
+            light_probe_atlas_Y = 2
+            light_probe_atlas_Z = 3
+            light_probe_size_x = 3
+            light_probe_size_y = 5
+            light_probe_size_z = 7
+        }"#,
+        )
+        .unwrap()
+        .root;
+        let dims = Vec3::new(4., 7., 10.);
+        let volume = Volume::read(&v, dims).unwrap();
+        assert!(volume.contains(Vec3::new(8., 17., 26.)));
+        assert!(volume.contains(Vec3::new(12., 23., 34.)));
+        assert!(!volume.contains(Vec3::new(12., 23., 35.)));
+        assert!(Volume::read(&v, dims - Vec3::Z).is_none());
+    }
+}

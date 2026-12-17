@@ -832,6 +832,27 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "Set CS2_GAME_DIR to check the installed Dust II mesh metadata"]
+    fn secondary_uvs_can_be_detail_or_lightmap() -> Result<()> {
+        let src = DirSource::new(std::env::var("CS2_GAME_DIR")?);
+        let map = Vpk::open(&src, MAP)?;
+        for (suffix, baked) in [
+            ("agg_merge_dust_mudbrick_tower_02_plaster_1.vmdl_c", false),
+            ("agg_nomerge_dust_mudbrick_edges_0.vmdl_c", true),
+        ] {
+            let entry = map.entries().find(|e| e.path().ends_with(suffix)).context(suffix)?;
+            let bytes = map.read(&src, entry)?;
+            let resource = Resource::parse(&bytes)?;
+            let model = Model::read(&resource)?;
+            let mesh = model.meshes.first().context("Missing prop mesh")?;
+            assert!(mesh.vertices.iter().any(|v| v.uvs.len() == 2));
+            let flags = lightmap_flags(&resource, mesh).context("Missing draw metadata")?;
+            assert!(!flags.is_empty() && flags.iter().all(|&f| f == baked), "{suffix}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn miniature_prop_transform_matches_standalone_rows() {
         let values = [0., -0.0625, 0., 160., 0.0625, 0., 0., -350., 0., 0., 0.0625, 205.]
             .map(Value::Float);

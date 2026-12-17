@@ -79,3 +79,25 @@ impl Skybox {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sky_camera_uses_string_origin_and_positive_scale() {
+        let read = |scale| {
+            let text = format!(
+                r#"{{ m_entityKeyValues = [
+                {{ keyValues3Data = {{ values = {{ classname = "env_sky" }} }} }},
+                {{ keyValues3Data = {{ values = {{
+                    classname = "sky_camera" origin = "-8 -308 202" scale = {scale}
+                }} }} }}
+            ] }}"#
+            );
+            camera(&heatel::kv3::parse_text(text.as_bytes()).unwrap().root)
+        };
+        assert_eq!(read(16).unwrap(), (Vec3::new(-8., -308., 202.), 16.));
+        assert!(read(0).is_err());
+    }
+}
