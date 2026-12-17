@@ -293,69 +293,7 @@ fn link(g: &gl::Context, vert: &str, frag: &str) -> Result<gl::Program> {
     }
 }
 
-const SMOKE_VERT: &str = r#"#version 330 core
-layout(location=0) in vec3 corner;
-uniform mat4 vp;
-uniform vec3 center;
-uniform vec3 radii;
-out vec3 world;
-void main(){
-    world=center+corner*radii;
-    gl_Position=vp*vec4(world,1);
-}"#;
-const SMOKE_FRAG: &str = r#"#version 330 core
-in vec3 world;
-uniform vec3 eye;
-uniform vec3 center;
-uniform vec3 radii;
-uniform vec3 sun;
-uniform float age;
-uniform float seed;
-uniform int hole_count;
-uniform vec4 holes[4];
-out vec4 finalColor;
-float hash(vec3 p){ p=fract(p*0.3183099+0.1); p*=17.; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
-float noise(vec3 x){
-    vec3 i=floor(x), f=fract(x); f=f*f*(3.-2.*f);
-    return mix(mix(mix(hash(i),hash(i+vec3(1,0,0)),f.x),mix(hash(i+vec3(0,1,0)),hash(i+vec3(1,1,0)),f.x),f.y),
-               mix(mix(hash(i+vec3(0,0,1)),hash(i+vec3(1,0,1)),f.x),mix(hash(i+vec3(0,1,1)),hash(i+vec3(1,1,1)),f.x),f.y),f.z);
-}
-float fbm(vec3 p){ float a=0.5,s=0.; for(int i=0;i<4;i++){ s+=a*noise(p); p=p*2.03+vec3(1.7,9.2,3.1); a*=0.5; } return s; }
-void main(){
-    // March the smoke ellipsoid in its unit-sphere space, from the camera through this pixel.
-    vec3 ro=(eye-center)/radii, d=(world-eye)/radii;
-    float a=dot(d,d), b=2.*dot(ro,d), c=dot(ro,ro)-1., disc=b*b-4.*a*c;
-    if(disc<=0.) discard;
-    float s=sqrt(disc), t0=max((-b-s)/(2.*a),0.), t1=(-b+s)/(2.*a);
-    if(t1<=t0) discard;
-    const int N=28;
-    float len=length(world-eye)*(t1-t0)/float(N);
-    float T=1.; vec3 acc=vec3(0);
-    for(int i=0;i<N;i++){
-        float t=t0+(t1-t0)*(float(i)+0.5)/float(N);
-        vec3 p=eye+(world-eye)*t, q=(p-center)/radii;
-        float n=fbm(p*0.03+vec3(seed,seed*0.7,-age*0.10));
-        // Noise-displaced boundary gives the billowing CS2 silhouette.
-        float r=length(q)+(n-0.5)*0.5;
-        float shape=smoothstep(0.98,0.80,r)*smoothstep(-0.75,-0.55,q.z);
-        float dens=shape*(0.6+0.8*n);
-        for(int j=0;j<hole_count;j++){
-            float r0=holes[j].w;
-            float edge=distance(p,holes[j].xyz)+min(r0*0.35,28.)*(n-0.5);
-            dens*=smoothstep(r0*0.78,r0,edge);
-        }
-        float sigma=dens*0.16;
-        float k=exp(-sigma*len);
-        float up=clamp(q.z*0.5+0.5,0.,1.);
-        vec3 col=vec3(0.74,0.73,0.70)*(0.50+0.38*up+0.22*max(dot(normalize(q),sun),0.))*(0.82+0.3*n);
-        acc+=T*(1.-k)*col;
-        T*=k;
-        if(T<0.02) break;
-    }
-    float haze=smoothstep(500.,4700.,1./gl_FragCoord.w)*0.43;
-    float alpha=1.-T;
-    finalColor=vec4(mix(acc,vec3(0.91,0.87,0.80)*alpha,haze),alpha);
-}"#;
+mod smoke;
 const SPRITE_VERT: &str = r#"#version 330 core
 layout(location=0) in vec3 center;
 layout(location=1) in vec4 cell;
@@ -490,20 +428,6 @@ struct Sprites {
     buf: gl::Buffer,
     u: [gl::UniformLocation; 3],
 }
-impl SmokeVolume {
-    pub fn contains(&self,eye:Vec3)->bool {
-        ((eye-self.center)/self.radii).length_squared()<0.62*0.62 &&
-            !self.holes[..self.count].iter().any(|h| eye.distance(Vec3::from_slice(h))<h[3]*0.85)
-    }
-}
-pub struct SmokeVolume {
-    pub holes: [[f32;4];4],
-    pub count: usize,
-    pub center: Vec3,
-    pub radii: Vec3,
-    pub age: f32,
-    pub seed: f32,
-}
 const GREY_VERT: &str = r#"#version 330 core
 void main(){
     gl_Position=vec4(vec2((gl_VertexID<<1)&2,gl_VertexID&2)*2.-1.,0.,1.);
@@ -534,12 +458,6 @@ struct Grey {
     amount: gl::UniformLocation,
     frame: std::sync::Mutex<Option<(gl::Texture, i32, i32)>>,
 }
-struct Smoke {
-    program: gl::Program,
-    vao: gl::VertexArray,
-    u: [gl::UniformLocation; 8],
-}
-
 struct Skin {
     program: gl::Program,
     probes: Option<(gl::Texture, Vec<crate::world::probes::Volume>)>,
@@ -573,8 +491,8 @@ pub struct Renderer {
     glow: crate::glow::Glow,
     sprites: Sprites,
     skin: Skin,
-    smoke: Smoke,
-    /// Map depth from the sun, rendered once, used only to shade dynamic models.
+    smoke: smoke::Pass,
+    /// Map depth from the sun, rendered once, used to shade dynamic models and smoke.
     statics: Shadow,
     static_light: Mat4,
     static_ready: std::sync::atomic::AtomicBool,
@@ -607,7 +525,7 @@ pub struct View {
     pub hands_model: Mat4,
     /// Debug: write this frame's pixels (u32 w, u32 h, RGBA rows bottom-up) to the path.
     pub capture: Option<std::path::PathBuf>,
-    pub smokes: Vec<SmokeVolume>,
+    pub smokes: Vec<crate::smoke::Volume>,
     pub sprites: Vec<Sprite>,
     /// Screen desaturation (0-1), e.g. during freeze time.
     pub desaturate: f32,
@@ -625,6 +543,23 @@ fn planes(m: Mat4) -> [Vec4; 6] {
     ]
     .map(|p| p / p.truncate().length())
 }
+/// Uniforms of the shared GRADE block, for the program in use.
+unsafe fn set_grade(g: &gl::Context, program: gl::Program, l: &crate::world::Lighting, has_sky: bool) {
+    unsafe {
+        let at = |name| g.get_uniform_location(program, name);
+        g.uniform_2_f32(at("tone").as_ref(), l.exposure, l.white);
+        g.uniform_4_f32_slice(at("curve").as_ref(), &l.curve[..4]);
+        g.uniform_3_f32(at("toe").as_ref(), l.curve[4], l.curve[5], l.white);
+        g.uniform_4_f32_slice(at("fog").as_ref(), &l.fog);
+        g.uniform_3_f32_slice(at("sun").as_ref(), &SUN.to_array());
+        g.uniform_3_f32_slice(at("sunlight").as_ref(), &l.sunlight.to_array());
+        g.uniform_1_i32(at("sky").as_ref(), 5);
+        g.uniform_1_i32(at("has_sky").as_ref(), has_sky as i32);
+        g.uniform_1_f32(at("sky_gain").as_ref(), l.sky_gain);
+        g.uniform_1_i32(at("correction").as_ref(), 6);
+        g.uniform_1_f32(at("lut_size").as_ref(), l.correction.as_ref().map_or(0., |c| c.0 as f32));
+    }
+}
 impl Renderer {
     pub fn upload(g: &gl::Context, world: World) -> Result<Arc<Self>> {
         // All GL handles belong to the window's current context and live until
@@ -638,18 +573,7 @@ impl Renderer {
             let lit_program = |vert, frag: &str| -> Result<_> {
                 let program = link(g, vert, &frag.replace("// GRADE", GRADE))?;
                 g.use_program(Some(program));
-                let l = &world.lighting;
-                g.uniform_2_f32(g.get_uniform_location(program,"tone").as_ref(),l.exposure,l.white);
-                g.uniform_4_f32_slice(g.get_uniform_location(program,"curve").as_ref(),&l.curve[..4]);
-                g.uniform_3_f32(g.get_uniform_location(program,"toe").as_ref(),l.curve[4],l.curve[5],l.white);
-                g.uniform_4_f32_slice(g.get_uniform_location(program,"fog").as_ref(),&l.fog);
-                g.uniform_3_f32_slice(g.get_uniform_location(program,"sun").as_ref(),&SUN.to_array());
-                g.uniform_3_f32_slice(g.get_uniform_location(program,"sunlight").as_ref(),&l.sunlight.to_array());
-                g.uniform_1_i32(g.get_uniform_location(program,"sky").as_ref(), 5);
-                g.uniform_1_i32(g.get_uniform_location(program,"has_sky").as_ref(), world.sky.is_some() as i32);
-                g.uniform_1_f32(g.get_uniform_location(program,"sky_gain").as_ref(), l.sky_gain);
-                g.uniform_1_i32(g.get_uniform_location(program,"correction").as_ref(), 6);
-                g.uniform_1_f32(g.get_uniform_location(program,"lut_size").as_ref(), l.correction.as_ref().map_or(0., |c| c.0 as f32));
+                set_grade(g, program, &world.lighting, world.sky.is_some());
                 Ok(program)
             };
             let program = lit_program(VERT, FRAG)?;
@@ -848,39 +772,7 @@ impl Renderer {
                     program,
                 }
             };
-            let smoke = {
-                let program = link(g, SMOKE_VERT, SMOKE_FRAG)?;
-                g.use_program(Some(program));
-                g.uniform_3_f32(g.get_uniform_location(program, "sun").as_ref(), SUN.x, SUN.y, SUN.z);
-                let vao = g.create_vertex_array().map_err(anyhow::Error::msg)?;
-                g.bind_vertex_array(Some(vao));
-                let buf = g.create_buffer().map_err(anyhow::Error::msg)?;
-                g.bind_buffer(gl::ARRAY_BUFFER, Some(buf));
-                let mut cube = Vec::with_capacity(108);
-                for axis in 0..3 {
-                    for sign in [-1f32, 1.] {
-                        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
-                        let corner = |a: f32, b: f32| {
-                            let mut p = [0f32; 3];
-                            p[axis] = sign;
-                            p[u] = a;
-                            p[v] = b;
-                            p
-                        };
-                        let quad = [corner(-1., -1.), corner(1., -1.), corner(1., 1.), corner(-1., 1.)];
-                        let order = if sign > 0. { [0, 1, 2, 0, 2, 3] } else { [0, 2, 1, 0, 3, 2] };
-                        for i in order {
-                            cube.extend(quad[i]);
-                        }
-                    }
-                }
-                g.buffer_data_u8_slice(gl::ARRAY_BUFFER, bytemuck::cast_slice(&cube), gl::STATIC_DRAW);
-                g.enable_vertex_attrib_array(0);
-                g.vertex_attrib_pointer_f32(0, 3, gl::FLOAT, false, 12, 0);
-                g.bind_vertex_array(None);
-                let u = ["vp", "center", "radii", "eye", "age", "seed", "holes[0]", "hole_count"].map(|n| g.get_uniform_location(program, n).unwrap());
-                Smoke { program, vao, u }
-            };
+            let smoke = smoke::Pass::new(g, world.smoke, &world.lighting, world.sky.is_some())?;
             let sprites = {
                 let program = link(g, SPRITE_VERT, SPRITE_FRAG)?;
                 let vao = g.create_vertex_array().map_err(anyhow::Error::msg)?;
@@ -1088,41 +980,6 @@ impl Renderer {
             g.disable(gl::BLEND);
         }
     }
-    unsafe fn draw_smokes(&self, g: &gl::Context, v: &View) {
-        if v.smokes.is_empty() {
-            return;
-        }
-        let mut order: Vec<_> = v.smokes.iter().collect();
-        order.sort_by(|a, b| b.center.distance_squared(v.eye).total_cmp(&a.center.distance_squared(v.eye)));
-        unsafe {
-            let s = &self.smoke;
-            g.use_program(Some(s.program));
-            g.bind_vertex_array(Some(s.vao));
-            g.uniform_matrix_4_f32_slice(Some(&s.u[0]), false, &v.vp.to_cols_array());
-            g.uniform_3_f32(Some(&s.u[3]), v.eye.x, v.eye.y, v.eye.z);
-            g.enable(gl::BLEND);
-            g.blend_func(gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
-            g.depth_mask(false);
-            g.enable(gl::CULL_FACE);
-            for m in order {
-                // Inside the box the front faces are behind the camera: draw back faces instead.
-                let inside = ((v.eye - m.center).abs() - m.radii).max_element() < 2.;
-                g.cull_face(if inside { gl::FRONT } else { gl::BACK });
-                g.uniform_3_f32(Some(&s.u[1]), m.center.x, m.center.y, m.center.z);
-                g.uniform_3_f32(Some(&s.u[2]), m.radii.x, m.radii.y, m.radii.z);
-                g.uniform_1_f32(Some(&s.u[4]), m.age);
-                g.uniform_1_f32(Some(&s.u[5]), m.seed);
-                if m.count>0 {
-                    g.uniform_4_f32_slice(Some(&s.u[6]),m.holes[..m.count].as_flattened());
-                }
-                g.uniform_1_i32(Some(&s.u[7]),m.count as i32);
-                g.draw_arrays(gl::TRIANGLES, 0, 36);
-            }
-            g.cull_face(gl::BACK);
-            g.depth_mask(true);
-            g.disable(gl::BLEND);
-        }
-    }
     /// Copies the 3D view and redraws it with less saturation (before the HUD).
     unsafe fn desaturate(&self, g: &gl::Context, amount: f32) {
         unsafe {
@@ -1160,8 +1017,8 @@ impl Renderer {
         let forward = v.vp.row(3).truncate();
         let ahead = (forward.truncate().normalize_or_zero() * 500.).extend(0.);
         let player_light = light_matrix(v.eye + ahead, 1300.);
+        let mut viewport = [0i32; 4];
         unsafe {
-            let mut viewport = [0i32; 4];
             g.get_parameter_i32_slice(gl::VIEWPORT, &mut viewport);
             let scissor = g.is_enabled(gl::SCISSOR_TEST);
             g.disable(gl::SCISSOR_TEST);
@@ -1274,7 +1131,7 @@ impl Renderer {
                 for pass in [false, true] {
                     if pass {
                         self.draw_sprites(g, v);
-                        self.draw_smokes(g, v);
+                        self.smoke.draw(g, v, viewport, self.static_light, self.correction, fbo);
                         self.glow.draw(g, fbo, self.skin.vao, v.vp, &v.draws);
                         g.use_program(Some(self.skin.program));
                         g.bind_vertex_array(Some(self.skin.vao));

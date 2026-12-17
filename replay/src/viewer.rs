@@ -57,6 +57,7 @@ pub struct Viewer {
     textures: hud::Textures,
     scores: stats::History,
     impacts: Vec<crate::impacts::Impact>,
+    clouds: Vec<crate::smoke::Cloud>,
     corpses: Vec<crate::models::Corpse>,
     shots: Option<Shots>,
     /// Per flight: thrower side (CT) and first tick.
@@ -140,6 +141,7 @@ impl Viewer {
         Self {
             trail_sides: overlay::trail_sides(&d),
             impacts: vec![],
+            clouds: vec![],
             corpses: vec![],
             hud_ready: false,
             textures: hud::Textures::default(),
@@ -170,6 +172,7 @@ impl Viewer {
         }
     }
     pub fn prepare_scene(&mut self, renderer: &Renderer) {
+        self.clouds = crate::smoke::prepare(&self.d, &renderer.surfaces);
         self.impacts = crate::impacts::collect(&self.d,&renderer.surfaces);
         self.corpses = renderer.models.corpses(&self.d, &renderer.surfaces);
         self.cues = crate::sound::cues(&self.d, &renderer.surfaces);
@@ -826,8 +829,7 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                 let camera = Mat4::from_rotation_z(roll.to_radians()) * Mat4::look_to_rh(eye, forward, Vec3::Z);
                 let vp = Mat4::perspective_rh_gl(vfov, rect.aspect_ratio(), 1.5, 11000.) * camera;
                 let mut dynamic = Vec::with_capacity(3);
-                let smokes = actors::smokes(&self.d,self.t);
-                let smoked = smokes.iter().any(|m| m.contains(eye));
+                let smokes = crate::smoke::frame(&self.d, &self.clouds, self.t);
                 let draws=renderer.models.draws(&self.d,self.t,&poses,&self.corpses,(self.free.is_none() && dead.is_none()).then_some(self.player),Some(self.player),eye);
                 // Fill only untouched depth pixels with a horizon gradient.
                 let slope = (vfov * 0.5).tan() * forward.truncate().length();
@@ -876,9 +878,6 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                     },
                 );
                 let paint = ui.painter();
-                if smoked {
-                    paint.rect_filled(rect, 0., Color::from_rgb(163, 161, 157));
-                }
                 self.trails(paint, rect, vp);
                 self.tags(ui, rect, vp, eye, &poses);
                 // CS2 marks hits with a red glow on the attacker's side only (no full frame),
@@ -1036,6 +1035,7 @@ mod tests {
                 items: vec!["".into()],
                 kills: vec![],
                 effects: vec![],
+                smoke_data: vec![],
                 shots: vec![],
                 stabs: vec![],
                 impacts: vec![],
@@ -1108,7 +1108,13 @@ mod tests {
         let center = Vec3::Z * 78.;
         d.flights.push((200, center.into(), 2, 1));
         d.detonations.push((250, center.into(), 2));
-        let obscured = |tick| actors::smokes(&d,tick)[0].contains(center);
+        let clouds = crate::smoke::prepare(&d, &Default::default());
+        let obscured = |tick| {
+            let volumes = crate::smoke::frame(&d, &clouds, tick);
+            volumes[0].holes.iter().all(|h| center.distance(Vec3::from_slice(h)) >= h[3])
+        };
+        assert!(crate::smoke::frame(&d, &clouds, 132.).is_empty());
+        assert!(crate::smoke::frame(&d, &clouds, 600.).is_empty());
         assert!(obscured(199.));
         assert!(!obscured(201.));
         assert!(obscured(230.));
@@ -1116,6 +1122,29 @@ mod tests {
         assert!(obscured(400.));
         assert!(!obscured(270.));
         assert!(obscured(199.));
+    }
+    #[test]
+    fn smoke_channels_follow_recorded_impacts_and_refill_on_seek() {
+        let mut d = fixture().d;
+        d.effects.push(crate::demo::Effect {
+            start: 100, end: 600, pos: [0.; 3], smoke: true,
+        });
+        d.items.push("ak47".into());
+        let shooter = &mut d.tracks[0].poses[0];
+        shooter.tick = 250;
+        shooter.xyz = [-300., 0., 0.];
+        shooter.item = 1;
+        d.shots.push((250, 1));
+        d.impacts = vec![(250, [100., 12., 64.]), (250, [100., 500., 64.])];
+        let clouds = crate::smoke::prepare(&d, &Default::default());
+        let channels = |tick| crate::smoke::frame(&d, &clouds, tick).remove(0).tunnels;
+        assert!(channels(249.).is_empty());
+        let hit = channels(250.);
+        assert_eq!(hit.len(), 1);
+        assert_eq!(&hit[0][1][..3], &[400., 12., 0.]);
+        assert!(channels(265.)[0][0][3] < hit[0][0][3]);
+        assert!(channels(275.).is_empty());
+        assert_eq!(channels(250.), hit);
     }
     #[test]
     fn interrupted_defuse_restarts_audio_and_stops_beeps_on_completion() {

@@ -85,6 +85,32 @@ impl Surfaces {
         map
     }
 
+    /// Visit each potentially intersecting triangle once, including oversized
+    /// faces that are stored separately from the cell index.
+    pub fn triangles_in(&self, lo: Vec3, hi: Vec3, mut visit: impl FnMut([Vec3; 3])) {
+        let start = cell(lo);
+        let end = cell(hi);
+        let mut ids = self.large.clone();
+        for z in start.z..=end.z {
+            for y in start.y..=end.y {
+                for x in start.x..=end.x {
+                    if let Some(bucket) = self.grid.get(&IVec3::new(x, y, z)) {
+                        ids.extend_from_slice(bucket);
+                    }
+                }
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        for id in ids {
+            let tri = self.triangles[id as usize].map(|i| self.positions[i as usize]);
+            let [a, b, c] = tri;
+            if a.min(b).min(c).cmple(hi).all() && a.max(b).max(c).cmpge(lo).all() {
+                visit(tri);
+            }
+        }
+    }
+
     pub fn ground(&self, feet: Vec3) -> &'static str {
         self.cast(feet + Vec3::Z * 6., -Vec3::Z, 28.)
             .map_or("Concrete", |hit| hit.material)

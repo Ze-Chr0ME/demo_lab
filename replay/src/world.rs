@@ -34,6 +34,7 @@ pub struct Batch {
 }
 pub struct World {
     pub surfaces: crate::surfaces::Surfaces,
+    pub smoke: crate::smoke::Material,
     pub models:crate::models::Assets,
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
@@ -812,6 +813,7 @@ impl World {
         Ok(Self {
             flames: Flames::load(&a).map_err(|e| eprintln!("Using procedural flames: {e:#}")).ok(),
             models,
+            smoke: crate::smoke::Material::load(&a),
             surfaces,
             vertices,
             indices,
